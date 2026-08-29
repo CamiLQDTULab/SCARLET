@@ -7,6 +7,9 @@ __pycache__/
 data/*.h5ad
 results/
 
+# Notebooks
+notebooks/
+
 # Scratch and old scripts
 data_preprocessing_workflow.py
 model_comparing (2).py
