@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Data and Results
+data/*.h5ad
+results/
+
+# Scratch and old scripts
+data_preprocessing_workflow.py
+model_comparing (2).py
+scarlet_v4 (3).py

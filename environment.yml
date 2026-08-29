@@ -1,0 +1,24 @@
+name: scarlet_env
+channels:
+  - pytorch
+  - conda-forge
+  - defaults
+dependencies:
+  - python=3.9
+  - pip
+  - numpy<2.0.0
+  - pandas
+  - scipy
+  - scikit-learn
+  - matplotlib
+  - seaborn
+  - pytorch
+  - torchvision
+  - torchaudio
+  - cpuonly
+  - lightgbm
+  - pip:
+    - scanpy
+    - anndata
+    - psutil
+    - joblib
