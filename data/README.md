@@ -28,7 +28,7 @@ The evaluation followed a replicate-level design:
 - **Train:** Replicate 1 (comprising 164,000 cells before final filtering) was used for model training and parameter selection.
 - **Test:** Replicate 2 (*Breast*, comprising 118,363 cells before final filtering) was held out entirely for independent testing.
 
-## 3. Rectal Cancer
+## 3. Colorectal Cancer (CRC)
 - **Dataset Name:** Valdeolivas et al. colorectal cancer spatial transcriptomics dataset (rectum subset)
 - **Source Publication:** *Profiling the heterogeneity of colorectal cancer consensus molecular subtypes using spatial transcriptomics*; Valdeolivas et al.
 - **Journal and Year:** npj Precision Oncology, 2024
@@ -40,7 +40,7 @@ A section-level split was adopted:
 - **Train:** The complete `S6_Rec A938797 Rep1` section was used for model training and parameter selection.
 - **Test:** `S5_Rec A121573 Rep1` (*Rectal*) was held out for independent testing.
 
-## 4. Thymus Cancer
+## 4. Renal Cell carcinoma
 - **Dataset Name:** Liu et al. Slide-TCR-seq/Slide-seqV2 dataset
 - **Source Publication:** *Spatial maps of T cell receptors and transcriptomes reveal distinct immune niches and interactions in the adaptive immune response*; Liu et al.
 - **Journal and Year:** Immunity, 2022
