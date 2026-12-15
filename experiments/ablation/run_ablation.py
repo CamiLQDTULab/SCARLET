@@ -1,44 +1,40 @@
 import os
+import sys
 import gc
 import time
-import random
-import joblib
-import psutil
 import argparse
 import numpy as np
 import pandas as pd
 import torch
-import lightgbm as lgb
 import scanpy as sc
+from sklearn.neighbors import NearestNeighbors
 
-import sys
-sys.path.append(os.path.join(os.path.dirname(__file__), '../..'))
+sys.path.append(os.path.join(os.path.dirname(__file__), "../.."))
 
-from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score
 from src.utils.seed import seed_everything
 from src.utils.data_utils import extract_X_y
 from src.utils.preprocessing import build_graph
-from src.model.scarlet import SCARLET_GCN, SCARLET_NoGCN
+from src.utils.splits import make_spatial_block_split, make_stratified_split
+from src.model.scarlet import SCARLETNet
 from src.training.train import train_scarlet, train_lgb
+from src.inference.predict import predict_deep_proba, predict_lgb_proba, fuse_probabilities
+from src.evaluation.metrics import (
+    tune_threshold,
+    tune_fusion_and_threshold,
+    compute_full_metrics,
+)
 
-# 0. GLOBAL SETTINGS
-NUM_RUNS = 10
-EPOCHS = 100
-LR = 5e-4
-L1_LAMBDA = 1e-4
-RANDOM_SEED = 42
-ENSEMBLE_WEIGHT_DEEP = 0.5
-ENSEMBLE_WEIGHT_LGB = 0.5
-DECIMAL_DIGITS = 14
+# 7 core ablation configurations (TODO #4 & Reviewer 1 Major #3)
+ABLATION_CONFIGS = [
+    "MLP",
+    "MLP_Mask",
+    "MLP_GCN",
+    "LightGBM",
+    "MLP_LightGBM",
+    "MLP_GCN_LightGBM",
+    "Full_SCARLET",
+]
 
-process = psutil.Process(os.getpid())
-
-FIXED_THRESHOLDS = {
-    "Deep_NoGCN": 0.80,
-    "Deep_GCN": 0.80,
-    "LightGBM": 0.80,
-    "Full_Ensemble": 0.80
-}
 
 def clear_memory():
     gc.collect()
@@ -46,260 +42,261 @@ def clear_memory():
         torch.cuda.empty_cache()
         torch.cuda.synchronize()
 
-def count_parameters(model):
-    total = sum(p.numel() for p in model.parameters())
-    trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    return total, trainable
 
-def model_size_mb(model):
-    tmp_file = "_tmp_scarlet_model.pth"
-    torch.save(model.state_dict(), tmp_file)
-    size_mb = os.path.getsize(tmp_file) / (1024 ** 2)
-    os.remove(tmp_file)
-    return size_mb
+def identify_boundary_mask(coords: np.ndarray, y: np.ndarray, k: int = 10) -> np.ndarray:
+    """
+    Flag cells/spots located at tumor boundaries / heterogeneous microenvironments
+    (where at least 1 of the k nearest spatial neighbors has the opposite class label).
+    """
+    nn = NearestNeighbors(n_neighbors=min(k + 1, len(y))).fit(coords)
+    _, idx = nn.kneighbors(coords)
+    neigh_labels = y[idx[:, 1:]]  # exclude self
+    frac_diff = (neigh_labels != y[:, None]).mean(axis=1)
+    return frac_diff > 0.0
 
-def model_size_mb_lgb(model):
-    tmp_file = "_tmp_lightgbm_model.pkl"
-    joblib.dump(model, tmp_file)
-    size_mb = os.path.getsize(tmp_file) / (1024 ** 2)
-    os.remove(tmp_file)
-    return size_mb
 
-def predict_deep(model, X, A=None):
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model.eval()
-    X_tensor = torch.tensor(X, dtype=torch.float32).to(device)
-    if A is not None:
-        A = A.to(device)
-    with torch.no_grad():
-        logits, _ = model(X_tensor, A)
-        prob = torch.softmax(logits, dim=1).cpu().numpy()
-    return prob
-
-def evaluate_ablation(y_true, prob, threshold):
-    pred = (prob[:, 1] > threshold).astype(int)
-    result = {
-        "Accuracy": accuracy_score(y_true, pred),
-        "Precision": precision_score(y_true, pred, zero_division=0),
-        "Recall": recall_score(y_true, pred, zero_division=0),
-        "F1-Score": f1_score(y_true, pred, zero_division=0),
-        "Macro F1-Score": f1_score(y_true, pred, average="macro", zero_division=0),
-        "Recall (Cancer)": recall_score(y_true, pred, pos_label=1, zero_division=0),
-        "Threshold": threshold
-    }
-    return result, pred
-
-def train_scarlet_flexible(model, X_train, y_train, A, epochs, lr, l1_lambda):
-    start_ram = process.memory_info().rss / (1024 ** 2)
-    if torch.cuda.is_available(): torch.cuda.reset_peak_memory_stats()
-    
-    start_time = time.perf_counter()
-    model = train_scarlet(model, X_train, y_train, A, epochs=epochs, lr=lr, l1_lambda=l1_lambda)
-    train_time = time.perf_counter() - start_time
-
-    peak_ram = max(start_ram, process.memory_info().rss / (1024 ** 2))
-    peak_gpu = torch.cuda.max_memory_allocated() / (1024 ** 2) if torch.cuda.is_available() else 0.0
-
-    return model, train_time, peak_ram, peak_gpu
-
-def run_one_ablation(config_name, X_train, y_train, X_test, y_test, A_train, A_test, seed):
-    print(f"\n{'=' * 90}\nCONFIGURATION: {config_name}\n{'=' * 90}")
+def evaluate_config_once(
+    config_name: str,
+    X_train_df: pd.DataFrame,
+    y_train: np.ndarray,
+    coords_train: np.ndarray,
+    X_test_df: pd.DataFrame,
+    y_test: np.ndarray,
+    coords_test: np.ndarray,
+    seed: int = 42,
+    val_split: str = "spatial_block",
+    val_frac: float = 0.2,
+    k_neighbors: int = 5,
+    symmetric_graph: bool = True,
+    shuffle_graph: bool = False,
+    epochs: int = 100,
+    lr: float = 5e-4,
+    mask_lr: float = 2e-2,
+    l1_lambda: float = 5e-2,
+    objective: str = "macro_f1",
+    patience: int = 20,
+):
+    """
+    Leakage-free single-seed execution for any of the 7 SCARLET ablation configs.
+    1. Splits training section into (train_sub, val) with zero test involvement.
+    2. Tunes threshold (and fusion weight alpha for ensemble configs) STRICTLY on val.
+    3. Retrains on the full training section with val-selected early-stopping budget / alpha / threshold.
+    4. Evaluates once on the untouched held-out test section (overall + boundary vs core).
+    """
     seed_everything(seed)
     clear_memory()
+    if torch.cuda.is_available():
+        torch.cuda.reset_peak_memory_stats()
 
-    threshold = FIXED_THRESHOLDS[config_name]
-    print(f"\nFixed threshold = {threshold:.14f}")
+    t0 = time.perf_counter()
 
-    n_genes = X_train.shape[1]
-    n_classes = len(np.unique(y_train))
-
-    if config_name == "Deep_NoGCN":
-        model = SCARLET_NoGCN(n_genes=n_genes, n_classes=n_classes)
-        model, total_training_time, peak_ram, peak_gpu = train_scarlet_flexible(model, X_train.values, y_train, A_train, EPOCHS, LR, L1_LAMBDA)
-        
-        clear_memory()
-        start = time.perf_counter()
-        prob = predict_deep(model, X_test.values, A=None)
-        if torch.cuda.is_available(): torch.cuda.synchronize()
-        total_inference_time = time.perf_counter() - start
-        
-        metrics, pred = evaluate_ablation(y_test, prob, threshold)
-        total_parameters, trainable_parameters = count_parameters(model)
-        total_model_size = model_size_mb(model)
-
-    elif config_name == "Deep_GCN":
-        model = SCARLET_GCN(n_genes=n_genes, n_classes=n_classes)
-        model, total_training_time, peak_ram, peak_gpu = train_scarlet_flexible(model, X_train.values, y_train, A_train, EPOCHS, LR, L1_LAMBDA)
-        
-        clear_memory()
-        start = time.perf_counter()
-        prob = predict_deep(model, X_test.values, A=A_test)
-        if torch.cuda.is_available(): torch.cuda.synchronize()
-        total_inference_time = time.perf_counter() - start
-        
-        metrics, pred = evaluate_ablation(y_test, prob, threshold)
-        total_parameters, trainable_parameters = count_parameters(model)
-        total_model_size = model_size_mb(model)
-
-    elif config_name == "LightGBM":
-        start = time.perf_counter()
-        lgb_model = train_lgb(X_train, y_train)
-        total_training_time = time.perf_counter() - start
-        
-        start = time.perf_counter()
-        prob = lgb_model.predict_proba(X_test)
-        total_inference_time = time.perf_counter() - start
-        
-        metrics, pred = evaluate_ablation(y_test, prob, threshold)
-        total_parameters, trainable_parameters = np.nan, np.nan
-        total_model_size = model_size_mb_lgb(lgb_model)
-        peak_ram = process.memory_info().rss / (1024 ** 2)
-        peak_gpu = 0.0
-
-    elif config_name == "Full_Ensemble":
-        deep_model = SCARLET_GCN(n_genes=n_genes, n_classes=n_classes)
-        deep_model, deep_train_time, deep_ram, deep_gpu = train_scarlet_flexible(deep_model, X_train.values, y_train, A_train, EPOCHS, LR, L1_LAMBDA)
-        
-        start_lgb = time.perf_counter()
-        lgb_model = train_lgb(X_train, y_train)
-        lgb_train_time = time.perf_counter() - start_lgb
-        
-        total_training_time = deep_train_time + lgb_train_time
-        
-        clear_memory()
-        start = time.perf_counter()
-        deep_prob = predict_deep(deep_model, X_test.values, A=A_test)
-        lgb_prob = lgb_model.predict_proba(X_test)
-        prob = ENSEMBLE_WEIGHT_DEEP * deep_prob + ENSEMBLE_WEIGHT_LGB * lgb_prob
-        if torch.cuda.is_available(): torch.cuda.synchronize()
-        total_inference_time = time.perf_counter() - start
-        
-        metrics, pred = evaluate_ablation(y_test, prob, threshold)
-        
-        total_parameters, trainable_parameters = count_parameters(deep_model)
-        total_model_size = model_size_mb(deep_model) + model_size_mb_lgb(lgb_model)
-        peak_ram = max(deep_ram, process.memory_info().rss / (1024 ** 2))
-        peak_gpu = deep_gpu
-
+    # Internal validation split strictly on training section
+    if val_split == "spatial_block":
+        tr_idx, val_idx = make_spatial_block_split(coords_train, y_train, val_frac=val_frac, seed=seed)
     else:
-        raise ValueError(f"Unknown configuration: {config_name}")
+        tr_idx, val_idx = make_stratified_split(y_train, val_frac=val_frac, seed=seed)
 
-    result = {
-        "Config": config_name,
-        **metrics,
-        "Training Time (s)": total_training_time,
-        "Inference Time (s)": total_inference_time,
-        "Inference (ms/sample)": (total_inference_time / len(y_test) * 1000),
-        "Peak RAM (MB)": peak_ram,
-        "Peak GPU (MB)": peak_gpu,
-        "Parameters": total_parameters,
-        "Trainable Parameters": trainable_parameters,
-        "Model Size (MB)": total_model_size
-    }
-    return result, prob, pred
+    X_tr_df, y_tr = X_train_df.iloc[tr_idx], y_train[tr_idx]
+    X_val_df, y_val = X_train_df.iloc[val_idx], y_train[val_idx]
+    n_genes = X_train_df.shape[1]
+
+    needs_deep = config_name != "LightGBM"
+    needs_lgb = config_name in ("LightGBM", "MLP_LightGBM", "MLP_GCN_LightGBM", "Full_SCARLET")
+    use_mask = config_name in ("MLP_Mask", "Full_SCARLET")
+    use_gcn = config_name in ("MLP_GCN", "MLP_GCN_LightGBM", "Full_SCARLET")
+
+    A_tr = A_val = A_full = A_test = None
+    if use_gcn:
+        A_tr = build_graph(coords_train[tr_idx], k=k_neighbors, symmetric=symmetric_graph, shuffle_coords=shuffle_graph, seed=seed)
+        A_val = build_graph(coords_train[val_idx], k=k_neighbors, symmetric=symmetric_graph, shuffle_coords=shuffle_graph, seed=seed + 1000)
+        A_full = build_graph(coords_train, k=k_neighbors, symmetric=symmetric_graph, shuffle_coords=shuffle_graph, seed=seed)
+        A_test = build_graph(coords_test, k=k_neighbors, symmetric=symmetric_graph, shuffle_coords=shuffle_graph, seed=seed + 2000)
+
+    # --- Step 1: Validation fit for hyperparameter / fusion / threshold selection ---
+    deep_val_prob = lgb_val_prob = None
+    best_lgb_iters = 500
+
+    if needs_deep:
+        seed_everything(seed)
+        deep_val_m = SCARLETNet(n_genes=n_genes, n_classes=2, use_mask=use_mask, use_gcn=use_gcn)
+        deep_val_m = train_scarlet(
+            deep_val_m,
+            X_tr_df.values,
+            y_tr,
+            A_tr,
+            epochs=epochs,
+            lr=lr,
+            mask_lr=mask_lr,
+            l1_lambda=l1_lambda,
+            val_data=(X_val_df.values, y_val, A_val),
+            patience=patience,
+        )
+        deep_val_prob = predict_deep_proba(deep_val_m, X_val_df.values, A=A_val)
+        del deep_val_m
+        clear_memory()
+
+    if needs_lgb:
+        lgb_val_m = train_lgb(X_tr_df, y_tr, X_val=X_val_df, y_val=y_val, seed=seed)
+        best_lgb_iters = int(getattr(lgb_val_m, "best_iteration_", None) or 500)
+        lgb_val_prob = predict_lgb_proba(lgb_val_m, X_val_df)
+        del lgb_val_m
+
+    if needs_deep and needs_lgb:
+        best_alpha, best_t, best_val_score = tune_fusion_and_threshold(
+            deep_val_prob, lgb_val_prob, y_val, objective=objective
+        )
+    elif needs_deep:
+        best_alpha = 1.0
+        best_t, best_val_score = tune_threshold(deep_val_prob, y_val, objective=objective)
+    else:
+        best_alpha = 0.0
+        best_t, best_val_score = tune_threshold(lgb_val_prob, y_val, objective=objective)
+
+    # --- Step 2: Retrain on FULL training section ---
+    deep_final = lgb_final = None
+    mask_weights = None
+
+    if needs_deep:
+        seed_everything(seed)
+        deep_final = SCARLETNet(n_genes=n_genes, n_classes=2, use_mask=use_mask, use_gcn=use_gcn)
+        deep_final = train_scarlet(
+            deep_final,
+            X_train_df.values,
+            y_train,
+            A_full,
+            epochs=epochs,
+            lr=lr,
+            mask_lr=mask_lr,
+            l1_lambda=l1_lambda,
+        )
+        mask_weights = deep_final.get_feature_weights()
+
+    if needs_lgb:
+        lgb_final = train_lgb(X_train_df, y_train, seed=seed, n_estimators=best_lgb_iters)
+
+    train_time = time.perf_counter() - t0
+    peak_gpu_mb = torch.cuda.max_memory_allocated() / (1024 ** 2) if torch.cuda.is_available() else 0.0
+
+    # --- Step 3: Held-out test evaluation ---
+    t_inf0 = time.perf_counter()
+    if needs_deep and needs_lgb:
+        deep_test_prob = predict_deep_proba(deep_final, X_test_df.values, A=A_test)
+        lgb_test_prob = predict_lgb_proba(lgb_final, X_test_df)
+        test_prob = fuse_probabilities(deep_test_prob, lgb_test_prob, alpha=best_alpha)
+    elif needs_deep:
+        test_prob = predict_deep_proba(deep_final, X_test_df.values, A=A_test)
+    else:
+        test_prob = predict_lgb_proba(lgb_final, X_test_df)
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+    inf_time = time.perf_counter() - t_inf0
+
+    metrics = compute_full_metrics(y_test, test_prob, threshold=best_t)
+    metrics.update(
+        {
+            "Config": config_name,
+            "Seed": seed,
+            "Val_Split": val_split,
+            "k_neighbors": k_neighbors,
+            "Symmetric_Graph": symmetric_graph,
+            "Shuffled_Graph": shuffle_graph,
+            "Fusion_Alpha": best_alpha,
+            "Val_Score": best_val_score,
+            "LGB_Best_Iters": best_lgb_iters if needs_lgb else np.nan,
+            "Train_Time_s": train_time,
+            "Infer_Time_s": inf_time,
+            "Peak_GPU_MB": peak_gpu_mb,
+        }
+    )
+
+    # Boundary vs Core stratification (TODO #8)
+    bmask = identify_boundary_mask(coords_test, y_test, k=10)
+    if bmask.sum() > 10 and (~bmask).sum() > 10:
+        b_met = compute_full_metrics(y_test[bmask], test_prob[bmask], threshold=best_t)
+        c_met = compute_full_metrics(y_test[~bmask], test_prob[~bmask], threshold=best_t)
+        metrics["Boundary_Macro_F1"] = b_met["Macro_F1"]
+        metrics["Boundary_PR_AUC"] = b_met["PR_AUC"]
+        metrics["Core_Macro_F1"] = c_met["Macro_F1"]
+        metrics["Core_PR_AUC"] = c_met["PR_AUC"]
+    else:
+        metrics["Boundary_Macro_F1"] = np.nan
+        metrics["Boundary_PR_AUC"] = np.nan
+        metrics["Core_Macro_F1"] = np.nan
+        metrics["Core_PR_AUC"] = np.nan
+
+    del deep_final, lgb_final
+    clear_memory()
+    return metrics, test_prob, mask_weights
+
 
 def main():
-    parser = argparse.ArgumentParser(description="SCARLET Ablation Study")
-    parser.add_argument("--train_path", type=str, required=True, help="Path to train .h5ad file")
-    parser.add_argument("--test_path", type=str, required=True, help="Path to test .h5ad file")
-    parser.add_argument("--out_dir", type=str, default="results/ablation", help="Directory to save ablation results")
+    parser = argparse.ArgumentParser(description="SCARLET 7-Variant Leakage-Free Ablation Study")
+    parser.add_argument("--dataset_name", type=str, required=True)
+    parser.add_argument("--train_path", type=str, required=True)
+    parser.add_argument("--test_path", type=str, required=True)
+    parser.add_argument("--out_dir", type=str, default="results/ablation_v2")
+    parser.add_argument("--num_runs", type=int, default=10)
+    parser.add_argument("--base_seed", type=int, default=42)
+    parser.add_argument("--val_split", type=str, default="spatial_block", choices=["spatial_block", "stratified"])
+    parser.add_argument("--epochs", type=int, default=100)
+    parser.add_argument("--k_neighbors", type=int, default=5)
     args = parser.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
+    adata_tr = sc.read_h5ad(args.train_path)
+    adata_te = sc.read_h5ad(args.test_path)
 
-    print("Loading data...")
-    adata1 = sc.read_h5ad(args.train_path)
-    adata2 = sc.read_h5ad(args.test_path)
+    X_train_df, y_train = extract_X_y(adata_tr)
+    X_test_df, y_test = extract_X_y(adata_te)
+    X_test_df = X_test_df.reindex(columns=X_train_df.columns, fill_value=0.0)
+    coords_train = np.asarray(adata_tr.obsm["spatial"], dtype=np.float32)
+    coords_test = np.asarray(adata_te.obsm["spatial"], dtype=np.float32)
 
-    # Note: We assume the data already has 'cancer_label' properly set (e.g. from prep script)
-    X_train, y_train = extract_X_y(adata1)
-    X_test, y_test = extract_X_y(adata2)
-    X_test = X_test.reindex(columns=X_train.columns, fill_value=0)
+    raw_csv = os.path.join(args.out_dir, f"{args.dataset_name}_ablation_raw.csv")
+    rows = pd.read_csv(raw_csv).to_dict("records") if os.path.exists(raw_csv) else []
+    done_keys = {(r["Config"], int(r["Seed"])) for r in rows}
 
-    print("\nBuilding training graph...")
-    A_train = build_graph(adata1, k=5)
-    print("Building test graph...")
-    A_test = build_graph(adata2, k=5)
-
-    ABLATION_CONFIGS = ["Deep_NoGCN", "Deep_GCN", "LightGBM", "Full_Ensemble"]
-
-    print("\n" + "=" * 90)
-    print("FIXED THRESHOLDS USED IN ABLATION STUDY")
-    print("=" * 90)
-    for config in ABLATION_CONFIGS:
-        print(f"{config:20s} : {FIXED_THRESHOLDS[config]:.14f}")
-
-    all_results = []
-    print("\n" + "#" * 90)
-    print("# START ABLATION STUDY")
-    print("#" * 90)
-
-    for run_idx in range(NUM_RUNS):
-        print(f"\n{'#' * 90}\n# RUN {run_idx + 1}/{NUM_RUNS}\n{'#' * 90}")
-        seed = RANDOM_SEED + run_idx
-
-        for config_name in ABLATION_CONFIGS:
-            result, prob, pred = run_one_ablation(
-                config_name=config_name,
-                X_train=X_train,
+    for run_idx in range(args.num_runs):
+        seed = args.base_seed + run_idx
+        for cfg in ABLATION_CONFIGS:
+            if (cfg, seed) in done_keys:
+                print(f"[SKIP] {args.dataset_name} | {cfg} | seed={seed} already completed.")
+                continue
+            print(f"\n>>> Running {args.dataset_name} | {cfg} | seed={seed}")
+            met, _, _ = evaluate_config_once(
+                config_name=cfg,
+                X_train_df=X_train_df,
                 y_train=y_train,
-                X_test=X_test,
+                coords_train=coords_train,
+                X_test_df=X_test_df,
                 y_test=y_test,
-                A_train=A_train,
-                A_test=A_test,
-                seed=seed
+                coords_test=coords_test,
+                seed=seed,
+                val_split=args.val_split,
+                k_neighbors=args.k_neighbors,
+                epochs=args.epochs,
             )
-            result["Run"] = run_idx + 1
-            result["Seed"] = seed
-            all_results.append(result)
+            met["Dataset"] = args.dataset_name
+            rows.append(met)
+            done_keys.add((cfg, seed))
+            pd.DataFrame(rows).to_csv(raw_csv, index=False)
+            print(
+                f"    Acc={met['Accuracy']:.4f} | MacroF1={met['Macro_F1']:.4f} | "
+                f"CancerF1={met['Cancer_F1']:.4f} | PRAUC={met['PR_AUC']:.4f} | "
+                f"alpha={met['Fusion_Alpha']:.2f} | t={met['Threshold']:.2f}"
+            )
 
-            print("\nRESULT:")
-            for key, value in result.items():
-                if isinstance(value, (float, np.floating)):
-                    print(f"{key:25s}: {value:.14f}")
-                else:
-                    print(f"{key:25s}: {value}")
-            clear_memory()
+    df = pd.DataFrame(rows)
+    summary_cols = [
+        "Accuracy", "Balanced_Accuracy", "Macro_F1",
+        "Cancer_Precision", "Cancer_Recall", "Cancer_F1",
+        "Specificity", "PR_AUC", "ROC_AUC", "ECE",
+        "Boundary_Macro_F1", "Core_Macro_F1", "Fusion_Alpha", "Threshold",
+    ]
+    summary = df.groupby("Config")[summary_cols].agg(["mean", "std"])
+    summary.to_csv(os.path.join(args.out_dir, f"{args.dataset_name}_ablation_summary.csv"))
+    print(f"\nSaved summary to {args.out_dir}")
 
-    results_df = pd.DataFrame(all_results)
-    
-    # Save raw results
-    raw_file = os.path.join(args.out_dir, "ablation_study_4configs_raw.csv")
-    results_df.to_csv(raw_file, index=False, float_format=f"%.{DECIMAL_DIGITS}f")
-    print(f"\nRaw results saved to: {raw_file}")
-
-    # Summary Mean +/- Std
-    metric_columns = ["Accuracy", "Precision", "Recall", "F1-Score", "Macro F1-Score", "Recall (Cancer)", "Threshold", "Training Time (s)", "Inference Time (s)", "Inference (ms/sample)", "Peak RAM (MB)", "Peak GPU (MB)", "Parameters", "Trainable Parameters", "Model Size (MB)"]
-    summary = results_df.groupby("Config")[metric_columns].agg(["mean", "std"])
-    
-    paper_rows = []
-    for config in ABLATION_CONFIGS:
-        subset = results_df[results_df["Config"] == config]
-        row = {
-            "Configuration": config,
-            "Threshold": f"{FIXED_THRESHOLDS[config]:.14f}",
-            "Accuracy": f"{subset['Accuracy'].mean():.14f} ± {subset['Accuracy'].std():.14f}",
-            "Precision": f"{subset['Precision'].mean():.14f} ± {subset['Precision'].std():.14f}",
-            "Recall": f"{subset['Recall'].mean():.14f} ± {subset['Recall'].std():.14f}",
-            "F1-Score": f"{subset['F1-Score'].mean():.14f} ± {subset['F1-Score'].std():.14f}",
-            "Macro F1": f"{subset['Macro F1-Score'].mean():.14f} ± {subset['Macro F1-Score'].std():.14f}",
-            "Cancer Recall": f"{subset['Recall (Cancer)'].mean():.14f} ± {subset['Recall (Cancer)'].std():.14f}"
-        }
-        paper_rows.append(row)
-    
-    paper_df = pd.DataFrame(paper_rows)
-    paper_file = os.path.join(args.out_dir, "ablation_study_4configs_summary.csv")
-    paper_df.to_csv(paper_file, index=False)
-    print(f"\nPaper summary saved to: {paper_file}")
-
-    # Boxplot data
-    boxplot_metrics = ["Accuracy", "Precision", "Recall", "F1-Score", "Macro F1-Score", "Recall (Cancer)", "Threshold", "Training Time (s)", "Inference Time (s)", "Inference (ms/sample)", "Peak RAM (MB)", "Peak GPU (MB)", "Model Size (MB)"]
-    boxplot_df = results_df[["Run", "Config"] + boxplot_metrics].melt(id_vars=["Run", "Config"], var_name="Metric", value_name="Value")
-    boxplot_file = os.path.join(args.out_dir, "ablation_study_4configs_boxplot.csv")
-    boxplot_df.to_csv(boxplot_file, index=False, float_format=f"%.{DECIMAL_DIGITS}f")
-    print(f"\nBoxplot data saved to: {boxplot_file}")
-
-    print("\nAblation study completed using fixed thresholds.")
 
 if __name__ == "__main__":
     main()

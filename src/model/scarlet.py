@@ -6,50 +6,82 @@ from .encoder import Encoder
 from .gcn import GCNLayer
 from .classifier import Classifier
 
-class SCARLET_GCN(nn.Module):
-    def __init__(self, n_genes, n_classes):
+
+class SCARLETNet(nn.Module):
+    """
+    Unified configurable SCARLET deep branch supporting all ablation variants:
+      - MLP only:           use_mask=False, use_gcn=False
+      - MLP + FeatureMask:  use_mask=True,  use_gcn=False
+      - MLP + GCN:          use_mask=False, use_gcn=True
+      - MLP + Mask + GCN:   use_mask=True,  use_gcn=True (Full SCARLET deep branch)
+    """
+
+    def __init__(
+        self,
+        n_genes: int,
+        n_classes: int = 2,
+        use_mask: bool = True,
+        use_gcn: bool = True,
+        hidden_dims: tuple = (1024, 512),
+        latent_dim: int = 128,
+        dropout: float = 0.3,
+        gcn_dropout: float = 0.2,
+        mask_init: float = 0.0,
+    ):
         super().__init__()
+        self.use_mask = use_mask
+        self.use_gcn = use_gcn
 
-        self.mask_layer = FeatureMaskLayer(n_genes)
-        self.encoder = Encoder(n_genes)
+        self.mask_layer = FeatureMaskLayer(n_genes, init_val=mask_init) if use_mask else None
+        self.encoder = Encoder(
+            n_genes=n_genes,
+            latent_dim=latent_dim,
+            hidden_dims=hidden_dims,
+            dropout=dropout,
+        )
 
-        # GCN layers
-        self.gcn1 = GCNLayer(128, 128)
-        self.gcn2 = GCNLayer(128, 128)
+        if use_gcn:
+            self.gcn1 = GCNLayer(latent_dim, latent_dim)
+            self.gcn_drop = nn.Dropout(p=gcn_dropout)
+            self.gcn2 = GCNLayer(latent_dim, latent_dim)
+        else:
+            self.gcn1 = None
+            self.gcn_drop = None
+            self.gcn2 = None
 
-        self.classifier = Classifier(128, n_classes)
+        self.classifier = Classifier(latent_dim, n_classes)
 
-    def forward(self, x, A):
-        x = self.mask_layer(x)
+    def forward(self, x: torch.Tensor, A: torch.Tensor = None):
+        if self.use_mask and self.mask_layer is not None:
+            x = self.mask_layer(x)
 
-        z = self.encoder(x)   # latent (N x 128)
+        z = self.encoder(x)
 
-        # GCN propagation
-        z = F.relu(self.gcn1(z, A))
-        z = F.dropout(z, 0.2)
-
-        z = self.gcn2(z, A)
+        if self.use_gcn:
+            if A is None:
+                raise ValueError("Adjacency matrix A must be provided when use_gcn=True.")
+            z = self.gcn_drop(F.relu(self.gcn1(z, A)))
+            z = self.gcn2(z, A)
 
         logits = self.classifier(z)
-
         return logits, z
 
-class SCARLET_NoGCN(nn.Module):
-    def __init__(self, n_genes, n_classes):
-        super().__init__()
+    def get_feature_weights(self):
+        """Return post-sigmoid gene weights as a 1D numpy array, or None if use_mask=False."""
+        if not self.use_mask or self.mask_layer is None:
+            return None
+        return self.mask_layer.get_weights().detach().cpu().numpy()
 
-        self.mask_layer = FeatureMaskLayer(n_genes)
-        self.encoder = Encoder(n_genes)
 
-        # No GCN layer
-        self.classifier = Classifier(128, n_classes)
+class SCARLET_GCN(SCARLETNet):
+    """Backwards-compatible alias for Full SCARLET deep spatial branch (Mask + MLP + GCN)."""
 
-    def forward(self, x, A=None):
-        # A is ignored but accepted for API compatibility
-        x = self.mask_layer(x)
+    def __init__(self, n_genes: int, n_classes: int = 2, **kwargs):
+        super().__init__(n_genes=n_genes, n_classes=n_classes, use_mask=True, use_gcn=True, **kwargs)
 
-        z = self.encoder(x)   # latent (N x 128)
 
-        logits = self.classifier(z)
+class SCARLET_NoGCN(SCARLETNet):
+    """Backwards-compatible alias for SCARLET deep branch without GCN (Mask + MLP)."""
 
-        return logits, z
+    def __init__(self, n_genes: int, n_classes: int = 2, **kwargs):
+        super().__init__(n_genes=n_genes, n_classes=n_classes, use_mask=True, use_gcn=False, **kwargs)

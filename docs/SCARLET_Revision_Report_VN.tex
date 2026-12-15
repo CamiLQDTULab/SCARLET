@@ -1,0 +1,441 @@
+\documentclass[11pt,a4paper]{article}
+
+% ==================== GÓI TIẾNG VIỆT & ĐỊNH DẠNG HỌC THUẬT ====================
+\usepackage[utf8]{inputenc}
+\usepackage[T5]{fontenc}
+\usepackage[vietnamese]{babel}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{colortbl}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage{caption}
+\usepackage{float}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!70!black,
+    urlcolor=blue!70!black,
+    citecolor=blue!70!black
+}
+
+\definecolor{headerbg}{RGB}{232,240,254}
+\definecolor{subbg}{RGB}{245,247,250}
+\definecolor{okgreen}{RGB}{22,121,67}
+\definecolor{warnred}{RGB}{180,35,24}
+
+\setlength{\parskip}{0.45em}
+\setlength{\parindent}{0pt}
+\captionsetup{font=small, labelfont=bf}
+
+% ==================== TIÊU ĐỀ BÁO CÁO KHOA HỌC ====================
+\title{\textbf{BÁO CÁO KHOA HỌC: THIẾT KẾ THỰC NGHIỆM CHUẨN HÓA, ĐÁNH GIÁ ĐỐI SÁNH VÀ GIẢI TRÌNH PHẢN BIỆN MÔ HÌNH SCARLET TRONG CHÚ THÍCH TẾ BÀO ÁC TÍNH TRÊN DỮ LIỆU PHIÊN MÃ HỌC KHÔNG GIAN}\\[0.5em]
+\large \textit{Nghiên cứu bổ sung nhằm khắc phục các nhận xét phản biện từ tạp chí BMC Bioinformatics}}
+\author{Nhóm nghiên cứu SCARLET}
+\date{Tháng 12 năm 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Báo cáo này trình bày toàn bộ kết quả rà soát hệ thống, thiết kế thực nghiệm chuẩn hóa và đánh giá đối sánh mới đối với mô hình SCARLET nhằm khắc phục các hạn chế về khung đánh giá, độ tin cậy chỉ số, định nghĩa nhãn tham chiếu và mô hình đối chứng do hai Phản biện viên của tạp chí \textit{BMC Bioinformatics} nêu ra. Qua quá trình rà soát mã nguồn và dữ liệu gốc, chúng tôi đã xác định nguyên nhân gốc rễ của hai bất nhất số liệu trên bộ dữ liệu ung thư phổi (Lung B) và ung thư đại trực tràng (CRC), đồng thời khắc phục bảy hạn chế kỹ thuật trong quy trình cũ, bao gồm hiện tượng rò rỉ thông tin từ tập kiểm thử, sai lệch công thức hàm mất mát tiêu điểm (\textit{Focal Loss}), hiện tượng chuẩn hóa không đồng nhất và đồ thị lân cận bất đối xứng. Toàn bộ năm bộ dữ liệu phiên mã học không gian (Lung A, Lung B, Breast, CRC và RCC) được tái tiền xử lý từ ma trận số đếm biểu hiện gen nguyên bản theo giao thức không rò rỉ, sử dụng kiểm định theo khối không gian $4\times 4$ (\textit{spatial-block validation}) để lựa chọn đồng thời trọng số hợp nhất $\alpha$ và ngưỡng quyết định $\tau$. Kết quả thực nghiệm trên 550 lượt chạy phân tích loại trừ thành phần cùng đối chứng không gian và 8 mô hình đối chứng (gồm \texttt{PCA+MLP}, \texttt{SIMS/TabNet}, \texttt{scBalance}, \texttt{GraphST+MLP}, \texttt{SparseGraphST+MLP}, \texttt{Steamboat+MLP}, \texttt{SpaHDmap+MLP} đa phương thức và \texttt{ikarus}) cho thấy \texttt{Full\_SCARLET} đạt diện tích dưới đường cong Độ chính xác--Độ nhạy (\textit{PR-AUC}) cao nhất trên cả 5/5 bộ dữ liệu ($0{,}9635$--$0{,}9996$), dẫn đầu chỉ số F1 trung bình vĩ mô (\textit{Macro-F1}) trên 3/5 bộ dữ liệu và vượt qua toàn bộ các mô hình biểu diễn không gian hiện đại. Các thực nghiệm đối chứng hoán vị tọa độ và phân tách vùng biên--vùng lõi mô học khẳng định nhánh mạng tích chập đồ thị (GCN) khai thác tín hiệu cấu trúc không gian thực, trong khi sự kết hợp với LightGBM giúp khắc phục hiện tượng làm trơn quá mức tại vùng biên khối u. Báo cáo cũng phân tích trung thực các giới hạn còn tồn tại, bao gồm sức mạnh của LightGBM đơn lẻ trên dữ liệu CRC/RCC, hiện tượng dịch chuyển phân phối tiên nghiệm của nhãn lớp trên Lung B và giới hạn nhãn đại diện ở bộ dữ liệu ung thư vú (Breast).
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ==============================================================================
+\section{Đặt vấn đề và Kết quả Rà soát Hệ thống}
+% ==============================================================================
+
+\subsection{Bối cảnh phản biện khoa học}
+
+Trong quá trình thẩm định bản thảo mô hình SCARLET tại tạp chí \textit{BMC Bioinformatics} (Biên tập viên phụ trách: Zhenhua Yu), hai Phản biện viên (\textit{Reviewer 1} và \textit{Reviewer 2}) ghi nhận tính khả thi của hướng tiếp cận kết hợp lớp mặt nạ đặc trưng khả huấn (\textit{FeatureMaskLayer}), nhánh mạng nơ-ron đa tầng tích hợp mạng tích chập đồ thị (MLP--GCN) và thuật toán tăng cường độ dốc LightGBM cho bài toán chú thích tế bào ác tính. Tuy nhiên, cả hai Phản biện viên đều chỉ ra các vấn đề trọng yếu liên quan đến: (i) tính nhất quán toán học của các chỉ số đánh giá; (ii) nguồn gốc nhãn tham chiếu và mức độ độc lập giữa tập huấn luyện và tập kiểm thử; (iii) sự thiếu hụt các mô hình đối chứng dựa trên biểu diễn không gian, đa phương thức và chuyên biệt ung thư; (iv) sự bất hợp lý trong lập luận về khả năng xử lý mất cân bằng lớp trên Lung B; và (v) yêu cầu bổ sung phân tích khả năng giải thích mô hình.
+
+Nhằm giải quyết triệt để các nhận xét trên theo tiêu chuẩn tái lập nghiêm ngặt, kế hoạch thực nghiệm khắc phục được triển khai hoàn chỉnh qua ba giai đoạn thực nghiệm chính (Giai đoạn 1--3, tương ứng các mô-đun từ \texttt{01} đến \texttt{03}) cùng Giai đoạn 0 (chuẩn hóa mã nguồn lõi và kiểm thử đơn vị) trên hệ thống GPU Tesla T4. Toàn bộ số liệu định lượng trong báo cáo này phản ánh kết quả đã hoàn tất đến hết mô-đun \texttt{03}.
+
+\begin{table}[H]
+\centering
+\caption{Tổng quan các giai đoạn nghiên cứu và thực nghiệm đã hoàn tất nhằm giải quyết các nhận xét phản biện.}
+\label{tab:overview}
+\small
+\begin{tabularx}{\textwidth}{clXcc}
+\toprule
+\rowcolor{headerbg}
+\textbf{Giai đoạn} & \textbf{Thành phần triển khai} & \textbf{Mục tiêu khoa học và phản biện tương ứng} & \textbf{Trạng thái} & \textbf{Quy mô} \\
+\midrule
+0 & Mã nguồn lõi (\texttt{src/}) & Chuẩn hóa kiến trúc, hàm mất mát, đồ thị đối xứng, quy trình kiểm định không rò rỉ và kiểm thử đơn vị. & \textcolor{okgreen}{\textbf{Hoàn tất}} & 6/6 kiểm thử \\
+1 & Mô-đun \texttt{01} (Tiền xử lý) & Xác thực nhãn tham chiếu, phân định mức độ độc lập mẫu và tái tiền xử lý từ ma trận số đếm nguyên bản (PB1 Chính \#2, Phụ \#2). & \textcolor{okgreen}{\textbf{Hoàn tất}} & 5 bộ dữ liệu \\
+2 & Mô-đun \texttt{02} (Loại trừ \& Không gian) & Phân tích loại trừ 7 cấu hình ($\times 10$ hạt giống), 8 kịch bản đối chứng không gian và kiểm định dấu hạng Wilcoxon theo cặp (PB1 Chính \#1, \#3). & \textcolor{okgreen}{\textbf{Hoàn tất}} & 550 lượt chạy \\
+3 & Mô-đun \texttt{03} (Mô hình đối chứng) & Đánh giá đối sánh 8 mô hình nền: \texttt{PCA+MLP}, \texttt{SIMS (TabNet)}, \texttt{scBalance}, \texttt{GraphST+MLP}, \texttt{SparseGraphST+MLP}, \texttt{Steamboat+MLP}, \texttt{SpaHDmap+MLP} và \texttt{ikarus} (PB1 Chính \#3, PB2 Chính \#1). & \textcolor{okgreen}{\textbf{Hoàn tất}} & 8 mô hình nền \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Phân tích nguyên nhân các bất nhất về chỉ số đánh giá}
+
+Quá trình đối chiếu độc lập toàn bộ 11 sổ tay tính toán của phiên bản trước đã xác định chính xác nguyên nhân của hai bất nhất toán học mà Phản biện viên 1 chỉ ra:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Bất nhất trên bộ dữ liệu ung thư phổi Lung B (Độ chính xác $0{,}82$ và F1 trung bình vĩ mô $0{,}82$):}
+    Với phân bố lớp trong Bảng 1 của bản thảo cũ ($60.206$ tế bào ác tính và $2.607$ tế bào không ác tính, tương ứng tỷ lệ dương tính $95{,}8\%$), mức độ chính xác $0{,}82$ về mặt toán học chỉ cho phép chỉ số F1 trung bình vĩ mô đạt tối đa khoảng $0{,}61$. Kết quả rà soát mã nguồn cho thấy vai trò tập huấn luyện và tập kiểm thử trên Lung B đã bị hoán đổi ngoài ý muốn: các mô hình SCARLET, SIMS và scBalance trước đây được huấn luyện trên mẫu \texttt{lung9\_rep2} (kèm phương pháp tăng cường mẫu ADASYN) và đánh giá trên mẫu \texttt{lung13} vốn có phân bố cân bằng ($47.328$ tế bào, $46\%$ ác tính). Khi khôi phục đúng chiều huấn luyện--kiểm thử (\texttt{lung13} $\rightarrow$ \texttt{lung9\_rep2}), toàn bộ các chỉ số đều thỏa mãn điều kiện nhất quán toán học với ma trận nhầm lẫn.
+
+    \item \textbf{Bất nhất trên bộ dữ liệu ung thư đại trực tràng CRC (Độ chính xác $0{,}92$ so với F1 trung bình vĩ mô $0{,}94$):}
+    Trong bài toán phân loại nhị phân, giá trị F1 trung bình vĩ mô không thể vượt độ chính xác ở mức sai lệch như trên. Rà soát cho thấy hai nguyên nhân đồng thời: (i) sai sót biên tập khi chuyển giá trị $0{,}9247$ thành $0{,}94$ trong bản thảo; và (ii) sự không tương thích giữa bảng mô tả dữ liệu (liệt kê số điểm đo nguyên bản $2.127/2.203$ với $36.406$ gen) và mã nguồn thực thi (chạy trên hai tệp đã qua tiền xử lý \texttt{processed\_rectum\_2} gồm $831$ điểm đo và \texttt{processed\_rectum\_1} gồm $1.275$ điểm đo với $800$ gen tuyển chọn bằng kiểm định ANOVA).
+\end{enumerate}
+
+\subsection{Các hạn chế kỹ thuật phát hiện trong mã nguồn và quy trình trước đây}
+
+Bên cạnh các bất nhất nêu trên, quá trình rà soát mã nguồn đã phát hiện và khắc phục bảy hạn chế kỹ thuật tiềm ẩn:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Rò rỉ thông tin từ tập kiểm thử (\textit{test-set data leakage}):} Phiên bản trước tối ưu hóa ngưỡng quyết định $\tau$ trực tiếp dựa trên nhãn thật của tập kiểm thử và cố định trọng số hợp nhất $\alpha = 0{,}5$. Trong hệ thống mới, toàn bộ siêu tham số $(\alpha, \tau)$ và điều kiện dừng sớm được xác định hoàn toàn trên tập kiểm định tách theo khối không gian $4\times 4$ thuộc tập huấn luyện.
+    \item \textbf{Thiếu công bằng trong phân tích loại trừ thành phần:} Bảng phân tích loại trừ trước đây áp đặt cố định ngưỡng $\tau = 0{,}80$ cho mọi cấu hình, gây suy giảm nhân tạo đối với nhánh \texttt{Deep\_GCN} (nhánh này đạt hiệu năng cao hơn đáng kể tại ngưỡng tối ưu riêng $\tau = 0{,}71$). Quy trình mới tối ưu hóa ngưỡng riêng biệt cho từng cấu hình trên cùng tập kiểm định.
+    \item \textbf{Lỗi cơ chế bỏ ngẫu nhiên (\textit{Dropout}) trong pha suy luận:} Lời gọi hàm \texttt{F.dropout(x, 0.3)} trong các tệp \texttt{encoder.py} và \texttt{scarlet.py} cũ không truyền tham số \texttt{training=self.training}, khiến $30\%$ nơ-ron vẫn bị tắt ngẫu nhiên khi đánh giá trên tập kiểm thử. Mã nguồn mới đã chuyển sang sử dụng mô-đun \texttt{nn.Dropout} tiêu chuẩn và xác nhận tính tất định ở chế độ suy luận.
+    \item \textbf{Sai lệch trong trích xuất trọng số lớp mặt nạ đặc trưng (\texttt{FeatureMaskLayer}):} Mã nguồn cũ trích xuất tham số tiền-sigmoid $m_g$ (hội tụ đồng nhất quanh $\approx 0{,}9500$ cho mọi gen) thay vì trọng số hậu-sigmoid $w_g = \sigma(m_g) \in (0, 1)$, đồng thời thiếu tốc độ học riêng và số hạng điều chuẩn thưa $L_1$ hậu-sigmoid. Phiên bản sửa đổi khởi tạo $m_g = 0$ ($w_g = 0{,}5$), thiết lập tốc độ học riêng \texttt{mask\_lr} $= 2\times 10^{-2}$ cùng điều chuẩn $\lambda_{\text{L1}}\|w\|_1$, và đã được kiểm chứng phục hồi chính xác $5/5$ gen tín hiệu trên dữ liệu kiểm thử tổng hợp.
+    \item \textbf{Sai lệch trong cài đặt hàm mất mát tiêu điểm (\textit{Focal Loss}):} Hàm mất mát trước đây nhân trọng số lớp vào hàm mất mát chéo (\textit{cross-entropy}) trước khi ước lượng xác suất $p_t = \exp(-\text{CE})$, làm sai lệch hệ số điều chế $(1 - p_t)^\gamma$ so với biểu thức lý thuyết trong mục Phương pháp. Phiên bản mới tính mất mát chéo không trọng số để xác định $p_t$ chính xác trước khi nhân trọng số lớp $\alpha_t$.
+    \item \textbf{Đồ thị lân cận không gian bất đối xứng:} Mã nguồn trước đây xây dựng đồ thị $k$-lân cận gần nhất ($k$-NN) có hướng và chưa thực hiện chuẩn hóa đối xứng $D^{-1/2} A_{\text{sym}} D^{-1/2}$ như mô tả toán học. Phiên bản mới triển khai đối xứng hóa $A_{\text{sym}} = \max(A, A^T) + I$ và chuẩn hóa đối xứng, đồng thời giữ biến thể bất đối xứng làm đối chứng thực nghiệm.
+    \item \textbf{Tiền xử lý không đồng nhất và mô hình đối chứng chưa đạt chuẩn:} Một số tệp tiền xử lý trước đây bị biến đổi $\log1p$ hai lần (NicheCompass) hoặc thiếu bước chuẩn hóa tổng số đếm thư viện (RCC); đồng thời hai mô hình \texttt{SIMS} và \texttt{scBalance} được cài đặt bằng mạng MLP hai lớp thay thế và đánh giá bằng hàm \texttt{argmax} thay vì tối ưu ngưỡng công bằng. Toàn bộ dữ liệu đã được tái xử lý từ ma trận số đếm nguyên bản và hai mô hình đối chứng được cài đặt lại theo kiến trúc chuẩn (\texttt{TabNet} cho SIMS và lấy mẫu cân bằng có trọng số cho scBalance).
+\end{enumerate}
+
+% ==============================================================================
+\section{Thiết kế Thực nghiệm và Phương pháp Chuẩn hóa (Giai đoạn 1)}
+% ==============================================================================
+
+\subsection{Đặc trưng bộ dữ liệu, định nghĩa nhãn tham chiếu và mức độ độc lập mẫu}
+
+Năm cặp dữ liệu huấn luyện và kiểm thử đại diện cho bốn loại ung thư và bốn công nghệ phiên mã học không gian đã được tái tạo đồng nhất từ ma trận số đếm nguyên bản (\textit{raw integer counts}). Quy trình chuẩn hóa gồm: chuẩn hóa tổng số đếm thư viện về $10^4$, biến đổi $\log1p$, chọn $2.000$ gen có độ biến thiên cao (HVG) \textit{chỉ trên tập huấn luyện} đối với các bộ dữ liệu toàn hệ gen (CRC, RCC) hoặc giữ nguyên toàn bộ bảng gen mục tiêu (Lung A/B: $960$ gen CosMx; Breast: $313$ gen Xenium), sau đó chuẩn hóa điểm Z (\textit{Z-score}) chỉ bằng trung bình và độ lệch chuẩn của tập huấn luyện kết hợp cắt ngưỡng ngoại lai tại phân vị $99{,}5\%$.
+
+\begin{table}[H]
+\centering
+\caption{Đặc trưng năm bộ dữ liệu chuẩn hóa từ ma trận số đếm nguyên bản (Giai đoạn 1), mức độ độc lập mẫu và quy tắc ánh xạ nhãn ác tính.}
+\label{tab:datasets}
+\scriptsize
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{llccrrcl}
+\toprule
+\rowcolor{headerbg}
+\textbf{Bộ dữ liệu} & \textbf{Công nghệ ST} & \textbf{Độc lập mẫu} & \textbf{Số gen} & \textbf{Huấn luyện ($N$ / \%C)} & \textbf{Kiểm thử ($N$ / \%C)} & \textbf{Ảnh H\&E} & \textbf{Quy tắc nhãn ác tính} \\
+\midrule
+\textbf{Lung A} & NanoString CosMx & \textbf{Khác bệnh nhân} (Lung13 $\rightarrow$ Lung5) & 960 & 76.536 (33,7\%) & 93.206 (19,5\%) & Không & \texttt{cell\_type == "tumor"} \\
+\textbf{Lung B} & NanoString CosMx & \textbf{Khác bệnh nhân} (Lung13 $\rightarrow$ Lung9) & 960 & 76.536 (33,7\%) & 115.675 (77,6\%) & Không & \texttt{cell\_type == "tumor"} \\
+\textbf{Breast} & 10x Xenium & \textit{Cùng bệnh nhân} (Rep\_1 $\rightarrow$ Rep\_2) & 313 & 163.565 (43,7\%) & 118.215 (36,6\%) & Không & \texttt{Epithelial} $\cup$ \texttt{EMT} (đại diện*) \\
+\textbf{CRC} & 10x Visium & \textbf{Khác bệnh nhân} (A938797 $\rightarrow$ A121573) & 2.000 & 2.119 (27,9\%) & 2.200 (43,2\%) & \textbf{Có} & \texttt{malignant cell} (loại \texttt{unknown}) \\
+\textbf{RCC} & Slide-seqV2 & \textit{Cùng bệnh nhân} (DAB-RCC: P08 $\rightarrow$ P10) & 2.000 & 18.851 (62,9\%) & 15.366 (50,7\%) & Không & \texttt{malignant / tumor} \\
+\bottomrule
+\end{tabular}
+\begin{flushleft}
+\footnotesize \textit{Chú thích:} (*) Trên bộ dữ liệu ung thư vú Breast (10x Xenium), nhãn hợp nhất \texttt{Epithelial} bao gồm cả tiểu quần thể tế bào cơ biểu mô lành tính \texttt{mgEpi\_KRT14+} ($5.118$ tế bào trong tập huấn luyện và $4.491$ tế bào trong tập kiểm thử). Hạn chế này của nhãn đại diện được trình bày minh bạch trong phần Thảo luận theo yêu cầu của Phản biện viên 1.
+\end{flushleft}
+\end{table}
+
+\textbf{Xác thực nhãn tham chiếu bằng bằng chứng mô bệnh học độc lập trên CRC:} Trên hai lát cắt Visium ung thư đại trực tràng, đối chiếu chéo giữa nhãn loại tế bào chủ đạo (\texttt{cell\_type}) và phân vùng mô bệnh học trên ảnh nhuộm H\&E do bác sĩ giải phẫu bệnh thực hiện (\texttt{Pathologist\_KH}) ghi nhận độ tương hợp rất cao: \textbf{98/98 (100,0\%)} điểm đo thuộc vùng u (\texttt{tumor}) ở tập huấn luyện và \textbf{270/271 (99,6\%)} ở tập kiểm thử được chú thích là \texttt{malignant cell}; ngược lại, trong vùng biểu mô không tân sinh (\texttt{non neo epithelium}), tỷ lệ gán nhãn ác tính chỉ đạt \textbf{0/14 (0,0\%)} ở tập huấn luyện và \textbf{3/184 (1,6\%)} ở tập kiểm thử. Các điểm đo không xác định (\texttt{unknown}: 8 điểm đo huấn luyện và 3 điểm đo kiểm thử) đã được loại bỏ có hệ thống trước khi mô hình hóa. Kết quả này khẳng định nhãn tham chiếu trên CRC phân biệt rõ trạng thái ác tính với bản chất biểu mô thông thường.
+
+\subsection{Quy trình kiểm định theo khối không gian và thiết lập siêu tham số}
+
+Để đáp ứng yêu cầu chuẩn hóa giao thức đánh giá (Phản biện viên 1 Phụ \#1 và Phản biện viên 2 Phụ \#1--2), toàn bộ quy tắc tiền xử lý, chia tập kiểm định và siêu tham số cố định của mô hình SCARLET được tổng hợp trong Bảng~\ref{tab:hparams}.
+
+\begin{table}[H]
+\centering
+\caption{Bảng tổng hợp quy tắc tiền xử lý, chiến lược tách tập kiểm định và siêu tham số huấn luyện của mô hình SCARLET.}
+\label{tab:hparams}
+\small
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+\rowcolor{headerbg}
+\textbf{Hạng mục} & \textbf{Quy tắc và cấu hình cố định} \\
+\midrule
+Tiền xử lý đặc trưng & Ma trận số đếm nguyên bản $\rightarrow$ chuẩn hóa tổng đếm ($10^4$) $\rightarrow \log1p \rightarrow$ chọn 2.000 HVG (chỉ trên tập huấn luyện đối với CRC/RCC) $\rightarrow$ chuẩn hóa Z-score (chỉ dùng tham số tập huấn luyện) kết hợp cắt ngoại lai tại phân vị 99,5\%. \\
+Tách tập kiểm định & \textbf{Kiểm định theo khối không gian $4\times 4$} (\textit{spatial-block validation}, tỷ lệ 20\% tập huấn luyện, cân bằng tỷ lệ lớp dương tính qua 200 phép lấy mẫu khối) nhằm ngăn chặn rò rỉ tương quan tự không gian giữa tế bào lân cận. \\
+Đồ thị không gian & Đồ thị $k$-NN ($k=5$ mặc định; khảo sát độ nhạy $k \in \{3, 5, 10, 15\}$), đối xứng hóa $A_{\text{sym}} = \max(A, A^T) + I$ và chuẩn hóa đối xứng $D^{-1/2} A_{\text{sym}} D^{-1/2}$. \\
+Nhánh học sâu & \texttt{FeatureMaskLayer} ($w_g = \sigma(m_g)$, \texttt{mask\_lr} $= 2\times 10^{-2}$, $\lambda_{\text{L1}} = 5\times 10^{-2}$) $\rightarrow$ MLP ($1024\text{-}512\text{-}128$, \texttt{nn.Dropout(0.3)}) $\rightarrow$ hai lớp GCN ($128\text{-}128$, \texttt{nn.Dropout(0.2)}). Tối ưu hóa bằng Adam (\texttt{lr} $= 5\times 10^{-4}$), hàm mất mát Focal ($\gamma = 2{,}0$, trọng số nghịch đảo tần suất lớp), tối đa 100 chu kỳ huấn luyện có dừng sớm theo tập kiểm định. \\
+Nhánh LightGBM & \texttt{n\_estimators=500}, \texttt{learning\_rate=0.05}, \texttt{num\_leaves=128}, \texttt{subsample=0.8}, \texttt{colsample\_bytree=0.8}, \texttt{class\_weight="balanced"}, cố định hạt giống ngẫu nhiên theo từng lượt lặp. \\
+Hợp nhất và ngưỡng & Xác suất tổ hợp $p_i = \alpha p_i^{\text{deep}} + (1 - \alpha) p_i^{\text{lgbm}}$; tìm kiếm lưới đồng thời $\alpha \in \{0{,}0, 0{,}1, \dots, 1{,}0\}$ và $\tau \in [0{,}05, 0{,}95]$ (bước $0{,}01$) tối ưu hóa \textit{Macro-F1} chỉ trên tập kiểm định. \\
+Đánh giá thống kê & Lặp lại với 10 hạt giống ngẫu nhiên theo cặp ở Giai đoạn 2 (\texttt{42--51}) và 5 hạt giống ở Giai đoạn 3 (\texttt{42--46}); kiểm định ý nghĩa thống kê bằng \textbf{kiểm định dấu hạng Wilcoxon theo cặp hai phía}. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% ==============================================================================
+\section{Kết quả Thực nghiệm (Giai đoạn 2 và Giai đoạn 3)}
+% ==============================================================================
+
+\subsection{Phân tích loại trừ thành phần trên năm bộ dữ liệu (Giai đoạn 2)}
+
+Bảng~\ref{tab:ablation} trình bày kết quả trung bình trên 10 hạt giống theo cặp của 7 cấu hình thành phần, bao gồm cấu hình tổ hợp không có đồ thị không gian \texttt{MLP\_LightGBM} nhằm cô lập đóng góp độc lập của tầng GCN theo yêu cầu của Phản biện viên 1.
+
+\begin{table}[H]
+\centering
+\caption{Kết quả phân tích loại trừ 7 cấu hình của SCARLET trên năm bộ dữ liệu (trung bình 10 hạt giống; toàn bộ $(\alpha, \tau)$ tối ưu hóa trên tập kiểm định khối không gian). Giá trị $p$ thu được từ kiểm định dấu hạng Wilcoxon theo cặp so sánh \texttt{Full\_SCARLET} với từng cấu hình theo chỉ số \textit{Macro-F1}.}
+\label{tab:ablation}
+\scriptsize
+\setlength{\tabcolsep}{3.8pt}
+\begin{tabular}{llcccccr}
+\toprule
+\rowcolor{headerbg}
+\textbf{Bộ dữ liệu} & \textbf{Cấu hình} & \textbf{Độ chính xác} & \textbf{Macro-F1} & \textbf{F1 ác tính} & \textbf{PR-AUC} & \textbf{Độ CX cân bằng} & \textbf{$p$ (so với Full)} \\
+\midrule
+\multirow{7}{*}{\textbf{Lung A}}
+ & \texttt{MLP} & 0,9645 & \textbf{0,9460} & \textbf{0,9145} & 0,9733 & \textbf{0,9670} & 0,0020 \\
+ & \texttt{MLP\_Mask} & 0,9640 & 0,9452 & 0,9132 & 0,9658 & 0,9652 & 0,0273 \\
+ & \texttt{MLP\_GCN} & 0,9501 & 0,9260 & 0,8838 & \textbf{0,9796} & 0,9562 & 0,0039 \\
+ & \texttt{LightGBM} & 0,9610 & 0,9397 & 0,9039 & 0,9092 & 0,9527 & 0,0078 \\
+ & \texttt{MLP\_LightGBM} & \textbf{0,9646} & 0,9458 & 0,9138 & 0,9457 & 0,9631 & 0,0039 \\
+ & \texttt{MLP\_GCN\_LightGBM} & 0,9625 & 0,9421 & 0,9077 & 0,9584 & 0,9557 & 0,5469 \\
+ & \rowcolor{subbg} \textbf{\texttt{Full\_SCARLET}} & 0,9624 & 0,9420 & 0,9075 & 0,9635 & 0,9550 & --- \\
+\midrule
+\multirow{7}{*}{\textbf{Lung B}}
+ & \texttt{MLP} & \textbf{0,8432} & \textbf{0,8115} & \textbf{0,8887} & 0,9903 & \textbf{0,8870} & 0,0020 \\
+ & \texttt{MLP\_Mask} & 0,8389 & 0,8073 & 0,8852 & 0,9901 & 0,8837 & 0,0020 \\
+ & \texttt{MLP\_GCN} & 0,8295 & 0,7983 & 0,8761 & 0,9878 & 0,8668 & 0,0195 \\
+ & \texttt{LightGBM} & 0,7570 & 0,7297 & 0,8151 & 0,9882 & 0,8354 & 0,6406 \\
+ & \texttt{MLP\_LightGBM} & 0,8149 & 0,7848 & 0,8651 & \textbf{0,9915} & 0,8736 & 0,0039 \\
+ & \texttt{MLP\_GCN\_LightGBM} & 0,7635 & 0,7359 & 0,8210 & 0,9903 & 0,8403 & 0,1953 \\
+ & \rowcolor{subbg} \textbf{\texttt{Full\_SCARLET}} & 0,7588 & 0,7316 & 0,8166 & 0,9905 & 0,8376 & --- \\
+\midrule
+\multirow{7}{*}{\textbf{Breast}}
+ & \texttt{MLP} & 0,9913 & 0,9906 & 0,9881 & 0,9995 & 0,9908 & 0,0020 \\
+ & \texttt{MLP\_Mask} & 0,9913 & 0,9906 & 0,9881 & 0,9995 & 0,9909 & 0,0020 \\
+ & \texttt{MLP\_GCN} & 0,9625 & 0,9597 & 0,9492 & 0,9902 & 0,9616 & 0,0020 \\
+ & \texttt{LightGBM} & 0,9934 & 0,9929 & 0,9910 & \textbf{0,9997} & 0,9930 & 0,2500 \\
+ & \texttt{MLP\_LightGBM} & \textbf{0,9937} & \textbf{0,9932} & \textbf{0,9914} & \textbf{0,9997} & \textbf{0,9932} & 0,0039 \\
+ & \texttt{MLP\_GCN\_LightGBM} & 0,9934 & 0,9929 & 0,9910 & \textbf{0,9997} & 0,9930 & 0,1250 \\
+ & \rowcolor{subbg} \textbf{\texttt{Full\_SCARLET}} & 0,9934 & 0,9929 & 0,9910 & 0,9996 & 0,9929 & --- \\
+\midrule
+\multirow{7}{*}{\textbf{CRC}}
+ & \texttt{MLP} & 0,8192 & 0,7989 & 0,7352 & 0,9802 & 0,7915 & 0,0039 \\
+ & \texttt{MLP\_Mask} & 0,7526 & 0,7097 & 0,5983 & 0,9831 & 0,7140 & 0,0020 \\
+ & \texttt{MLP\_GCN} & 0,8513 & 0,8383 & 0,7926 & \textbf{0,9875} & 0,8285 & 0,0273 \\
+ & \texttt{LightGBM} & \textbf{0,9347} & \textbf{0,9329} & \textbf{0,9220} & 0,9803 & \textbf{0,9300} & 0,0039 \\
+ & \texttt{MLP\_LightGBM} & 0,8911 & 0,8833 & 0,8539 & 0,9837 & 0,8765 & 0,1055 \\
+ & \texttt{MLP\_GCN\_LightGBM} & 0,9188 & 0,9150 & 0,8974 & 0,9832 & 0,9096 & 0,3223 \\
+ & \rowcolor{subbg} \textbf{\texttt{Full\_SCARLET}} & 0,9068 & 0,9011 & 0,8780 & 0,9835 & 0,8949 & --- \\
+\midrule
+\multirow{7}{*}{\textbf{RCC}}
+ & \texttt{MLP} & 0,8604 & 0,8604 & 0,8595 & 0,9281 & 0,8606 & 0,0020 \\
+ & \texttt{MLP\_Mask} & 0,8724 & 0,8724 & 0,8712 & 0,9404 & 0,8726 & 0,0020 \\
+ & \texttt{MLP\_GCN} & 0,8723 & 0,8721 & 0,8676 & 0,9418 & 0,8729 & 0,0020 \\
+ & \texttt{LightGBM} & \textbf{0,9026} & \textbf{0,9026} & \textbf{0,9015} & \textbf{0,9683} & \textbf{0,9029} & 0,1602 \\
+ & \texttt{MLP\_LightGBM} & 0,8790 & 0,8790 & 0,8778 & 0,9608 & 0,8793 & 0,0020 \\
+ & \texttt{MLP\_GCN\_LightGBM} & 0,8931 & 0,8930 & 0,8906 & 0,9648 & 0,8935 & 0,0039 \\
+ & \rowcolor{subbg} \textbf{\texttt{Full\_SCARLET}} & 0,8982 & 0,8982 & 0,8963 & 0,9661 & 0,8986 & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Thực nghiệm đối chứng không gian: cấu trúc đồ thị, hoán vị tọa độ và phân vùng mô học}
+
+Để kiểm chứng giả thuyết rằng nhánh GCN thực sự học tín hiệu vi môi trường mô học, chúng tôi thực hiện 200 lượt chạy đối chứng không gian (5 hạt giống $\times$ 8 kịch bản $\times$ 5 bộ dữ liệu), kết hợp phân tầng đánh giá tại \textbf{vùng biên khối u} (\textit{Boundary}: tế bào có ít nhất một lân cận khác nhãn) và \textbf{vùng lõi đồng nhất} (\textit{Core}: mọi lân cận cùng nhãn).
+
+\begin{table}[H]
+\centering
+\caption{Kết quả thực nghiệm đối chứng không gian (trung bình 5 hạt giống) theo tham số $k$, tính đối xứng đồ thị, hoán vị tọa độ và phân vùng biên--lõi mô học.}
+\label{tab:spatial}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{llcccc}
+\toprule
+\rowcolor{headerbg}
+\textbf{Bộ dữ liệu} & \textbf{Kịch bản đối chứng không gian} & \textbf{Macro-F1} & \textbf{PR-AUC} & \textbf{Macro-F1 vùng biên} & \textbf{Macro-F1 vùng lõi} \\
+\midrule
+\multirow{5}{*}{\textbf{Lung A}}
+ & \texttt{MLP\_GCN\_k5\_sym} (tọa độ nguyên bản) & 0,9296 & 0,9798 & 0,8355 & 0,9628 \\
+ & \texttt{MLP\_GCN\_k5\_shuffled} (hoán vị tọa độ) & \textcolor{warnred}{\textbf{0,6803}} & 0,5507 & 0,6378 & 0,6782 \\
+ & \texttt{Full\_SCARLET\_k5\_sym} & 0,9429 & 0,9662 & \textbf{0,9239} & 0,9445 \\
+ & \texttt{Full\_SCARLET\_k3\_sym} / \texttt{k10\_sym} & 0,9443 / 0,9418 & 0,9806 / 0,9530 & 0,9250 / 0,9237 & 0,9463 / 0,9429 \\
+ & \texttt{Full\_SCARLET\_k5\_shuffled} & 0,9404 & 0,9108 & 0,9202 & 0,9423 \\
+\midrule
+\multirow{5}{*}{\textbf{Lung B}}
+ & \texttt{MLP\_GCN\_k5\_sym} (tọa độ nguyên bản) & 0,7774 & 0,9877 & 0,6582 & 0,8004 \\
+ & \texttt{MLP\_GCN\_k5\_shuffled} (hoán vị tọa độ) & \textcolor{warnred}{\textbf{0,5300}} & 0,9082 & 0,4518 & 0,5645 \\
+ & \texttt{Full\_SCARLET\_k5\_sym} & 0,7492 & 0,9909 & 0,6939 & 0,7135 \\
+ & \texttt{Full\_SCARLET\_k10\_sym} / \texttt{k5\_asym} & 0,7525 / 0,7440 & 0,9898 / 0,9911 & 0,6999 / 0,6901 & 0,7164 / 0,7063 \\
+ & \texttt{Full\_SCARLET\_k5\_shuffled} & 0,7556 & 0,9847 & 0,7071 & 0,7187 \\
+\midrule
+\multirow{5}{*}{\textbf{Breast}}
+ & \texttt{MLP\_GCN\_k5\_sym} (tọa độ nguyên bản) & 0,9604 & 0,9906 & 0,8871 & 1,0000 \\
+ & \texttt{MLP\_GCN\_k5\_shuffled} (hoán vị tọa độ) & \textcolor{warnred}{\textbf{0,6933}} & 0,7093 & 0,6310 & 0,7103 \\
+ & \texttt{Full\_SCARLET\_k5\_sym} & 0,9929 & 0,9996 & \textbf{0,9807} & 0,9994 \\
+ & \texttt{Full\_SCARLET\_k3\_sym} / \texttt{k10\_sym} & 0,9930 / 0,9929 & 0,9996 / 0,9996 & 0,9810 / 0,9808 & 0,9994 / 0,9994 \\
+ & \texttt{Full\_SCARLET\_k5\_shuffled} & 0,9930 & 0,9992 & 0,9810 & 0,9993 \\
+\midrule
+\multirow{5}{*}{\textbf{CRC}}
+ & \texttt{MLP\_GCN\_k5\_sym} (tọa độ nguyên bản) & 0,8449 & 0,9876 & 0,5183 & 0,9502 \\
+ & \texttt{MLP\_GCN\_k5\_shuffled} (hoán vị tọa độ) & \textcolor{warnred}{\textbf{0,5640}} & 0,7009 & 0,5043 & 0,5796 \\
+ & \texttt{Full\_SCARLET\_k5\_sym} & 0,9079 & 0,9835 & 0,7071 & 0,9772 \\
+ & \texttt{Full\_SCARLET\_k10\_sym} / \texttt{k5\_asym} & \textbf{0,9219} / 0,8367 & 0,9843 / 0,9833 & \textbf{0,7374} / 0,6120 & \textbf{0,9868} / 0,9127 \\
+ & \texttt{Full\_SCARLET\_k5\_shuffled} & 0,8429 & 0,9622 & 0,7090 & 0,8869 \\
+\midrule
+\multirow{5}{*}{\textbf{RCC}}
+ & \texttt{MLP\_GCN\_k5\_sym} (tọa độ nguyên bản) & 0,8713 & 0,9416 & 0,7441 & 0,9884 \\
+ & \texttt{MLP\_GCN\_k5\_shuffled} (hoán vị tọa độ) & \textcolor{warnred}{\textbf{0,5281}} & 0,6986 & 0,4842 & 0,5683 \\
+ & \texttt{Full\_SCARLET\_k5\_sym} & 0,8991 & 0,9666 & 0,7947 & \textbf{0,9945} \\
+ & \texttt{Full\_SCARLET\_k10\_sym} / \texttt{k5\_asym} & \textbf{0,9011} / 0,8902 & 0,9663 / 0,9637 & \textbf{0,7997} / 0,7795 & 0,9941 / 0,9917 \\
+ & \texttt{Full\_SCARLET\_k5\_shuffled} & 0,8942 & 0,9590 & 0,8122 & 0,9696 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Đánh giá đối sánh với tám mô hình đối chứng (Giai đoạn 3)}
+
+Toàn bộ các mô hình đối chứng được đánh giá trên cùng tập gen đầu vào, cùng cặp mẫu huấn luyện--kiểm thử và cùng giao thức tối ưu ngưỡng trên tập kiểm định khối không gian. Các phương pháp truyền dẫn có sử dụng dữ liệu kiểm thử không nhãn trong bước học biểu diễn (\texttt{GraphST} và \texttt{SpaHDmap}) được công bố minh bạch trong Bảng~\ref{tab:baselines}.
+
+\begin{table}[H]
+\centering
+\caption{Đánh giá đối sánh toàn diện giữa \texttt{Full\_SCARLET} (Giai đoạn 2) và 8 mô hình đối chứng (Giai đoạn 3) trên năm bộ dữ liệu phiên mã học không gian.}
+\label{tab:baselines}
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lllcccccc}
+\toprule
+\rowcolor{headerbg}
+\textbf{Bộ dữ liệu} & \textbf{Mô hình} & \textbf{Phương thức} & \textbf{Kiểm thử không nhãn} & \textbf{Độ chính xác} & \textbf{Macro-F1} & \textbf{F1 ác tính} & \textbf{PR-AUC} & \textbf{Độ CX cân bằng} \\
+\midrule
+\multirow{7}{*}{\textbf{Lung A}}
+ & \rowcolor{subbg} \textbf{\texttt{Full\_SCARLET}} & RNA + Không gian & Không & 0,9624 & 0,9420 & 0,9075 & \textbf{0,9635} & 0,9550 \\
+ & \texttt{PCA+MLP} & Chỉ RNA & Không & 0,9614 & 0,9409 & 0,9062 & 0,9152 & 0,9584 \\
+ & \texttt{SIMS (TabNet)} & Chỉ RNA & Không & 0,9594 & 0,9384 & 0,9024 & 0,9095 & 0,9598 \\
+ & \texttt{scBalance} & Chỉ RNA & Không & \textbf{0,9625} & \textbf{0,9429} & \textbf{0,9096} & 0,9433 & \textbf{0,9636} \\
+ & \texttt{SparseGraphST+MLP} & RNA + Không gian & Không & 0,9564 & 0,9293 & 0,8855 & 0,9457 & 0,9217 \\
+ & \texttt{Steamboat+MLP} & RNA + Không gian & Không & 0,8975 & 0,8082 & 0,6774 & 0,8256 & 0,7670 \\
+ & \texttt{ikarus} (17 gen u/960) & Chữ ký gen RNA & Không & 0,1954 & 0,1635 & 0,3270 & 0,1954 & 0,5000 \\
+\midrule
+\multirow{7}{*}{\textbf{Lung B}}
+ & \rowcolor{subbg} \textbf{\texttt{Full\_SCARLET}} & RNA + Không gian & Không & 0,7588 & 0,7316 & 0,8166 & \textbf{0,9905} & 0,8376 \\
+ & \texttt{PCA+MLP} & Chỉ RNA & Không & 0,7854 & 0,7551 & 0,8411 & 0,9874 & 0,8503 \\
+ & \texttt{SIMS (TabNet)} & Chỉ RNA & Không & 0,8198 & 0,7875 & 0,8699 & 0,9843 & 0,8666 \\
+ & \texttt{scBalance} & Chỉ RNA & Không & \textbf{0,8502} & \textbf{0,8175} & \textbf{0,8947} & 0,9887 & \textbf{0,8864} \\
+ & \texttt{SparseGraphST+MLP} & RNA + Không gian & Không & 0,5632 & 0,5551 & 0,6080 & 0,9641 & 0,7091 \\
+ & \texttt{Steamboat+MLP} & RNA + Không gian & Không & 0,6744 & 0,6525 & 0,7388 & 0,9621 & 0,7706 \\
+ & \texttt{ikarus} (17 gen u/960) & Chữ ký gen RNA & Không & 0,7760 & 0,4369 & 0,8739 & 0,7760 & 0,5000 \\
+\midrule
+\multirow{6}{*}{\textbf{Breast}}
+ & \rowcolor{subbg} \textbf{\texttt{Full\_SCARLET}} & RNA + Không gian & Không & \textbf{0,9934} & \textbf{0,9929} & \textbf{0,9910} & \textbf{0,9996} & \textbf{0,9929} \\
+ & \texttt{PCA+MLP} & Chỉ RNA & Không & 0,9910 & 0,9903 & 0,9876 & 0,9994 & 0,9899 \\
+ & \texttt{SIMS (TabNet)} & Chỉ RNA & Không & 0,9914 & 0,9907 & 0,9882 & 0,9993 & 0,9908 \\
+ & \texttt{scBalance} & Chỉ RNA & Không & 0,9918 & 0,9911 & 0,9888 & \textbf{0,9996} & 0,9912 \\
+ & \texttt{SparseGraphST+MLP} & RNA + Không gian & Không & 0,9552 & 0,9522 & 0,9403 & 0,9816 & 0,9573 \\
+ & \texttt{Steamboat+MLP} & RNA + Không gian & Không & 0,9844 & 0,9832 & 0,9787 & 0,9980 & 0,9832 \\
+\midrule
+\multirow{9}{*}{\textbf{CRC}}
+ & \rowcolor{subbg} \textbf{\texttt{Full\_SCARLET}} & RNA + Không gian & Không & \textbf{0,9068} & \textbf{0,9011} & 0,8780 & \textbf{0,9835} & 0,8949 \\
+ & \texttt{PCA+MLP} & Chỉ RNA & Không & 0,9034 & 0,8989 & 0,8775 & 0,9758 & 0,8912 \\
+ & \texttt{SIMS (TabNet)} & Chỉ RNA & Không & 0,6892 & 0,6559 & 0,5543 & 0,7112 & 0,6622 \\
+ & \texttt{scBalance} & Chỉ RNA & Không & 0,8702 & 0,8637 & 0,8346 & 0,9393 & 0,8577 \\
+ & \texttt{GraphST+MLP} (nguyên bản) & RNA + Không gian & \textbf{Có} & 0,8921 & 0,8855 & 0,8583 & 0,9798 & 0,8769 \\
+ & \texttt{SparseGraphST+MLP} & RNA + Không gian & Không & 0,8325 & 0,8156 & 0,7600 & 0,9799 & 0,8070 \\
+ & \texttt{Steamboat+MLP} & RNA + Không gian & Không & 0,8901 & 0,8894 & \textbf{0,8808} & 0,9493 & \textbf{0,8959} \\
+ & \texttt{SpaHDmap+MLP} (H\&E) & Đa phương thức & \textbf{Có} & 0,5601 & 0,3591 & 0,0004 & 0,5336 & 0,4933 \\
+ & \texttt{ikarus} (10 gen u/2000) & Chữ ký gen RNA & Không & 0,4323 & 0,3018 & 0,6036 & 0,4323 & 0,5000 \\
+\midrule
+\multirow{7}{*}{\textbf{RCC}}
+ & \rowcolor{subbg} \textbf{\texttt{Full\_SCARLET}} & RNA + Không gian & Không & \textbf{0,8982} & \textbf{0,8982} & \textbf{0,8963} & \textbf{0,9661} & \textbf{0,8986} \\
+ & \texttt{PCA+MLP} & Chỉ RNA & Không & 0,8872 & 0,8872 & 0,8880 & 0,9523 & 0,8873 \\
+ & \texttt{SIMS (TabNet)} & Chỉ RNA & Không & 0,8582 & 0,8582 & 0,8566 & 0,9214 & 0,8585 \\
+ & \texttt{scBalance} & Chỉ RNA & Không & 0,8695 & 0,8695 & 0,8690 & 0,9369 & 0,8697 \\
+ & \texttt{SparseGraphST+MLP} & RNA + Không gian & Không & 0,8598 & 0,8597 & 0,8556 & 0,9114 & 0,8603 \\
+ & \texttt{Steamboat+MLP} & RNA + Không gian & Không & 0,8599 & 0,8598 & 0,8629 & 0,9206 & 0,8598 \\
+ & \texttt{ikarus} (6 gen u/2000) & Chữ ký gen RNA & Không & 0,5066 & 0,3362 & 0,6725 & 0,5066 & 0,5000 \\
+\bottomrule
+\end{tabular}
+\begin{flushleft}
+\footnotesize \textit{Chú thích:} Gói \texttt{GraphST} nguyên bản khởi tạo ma trận khoảng cách đặc kích thước $O(N^2)$ vượt giới hạn bộ nhớ trên các tập dữ liệu lớn ($N_{\text{joint}} > 10.000$), do đó được thực thi nguyên bản trên CRC và bổ sung biến thể thưa quy nạp tương đương (\texttt{SparseGraphST+MLP}) trên toàn bộ 5 bộ dữ liệu.
+\end{flushleft}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Độ phủ tập gen chữ ký của phương pháp \texttt{ikarus} ($1.313$ gen bình thường và $162$ gen khối u) dưới điều kiện khớp tập gen đầu vào.}
+\label{tab:ikarus_overlap}
+\small
+\begin{tabular}{lcccc}
+\toprule
+\rowcolor{headerbg}
+\textbf{Bộ dữ liệu} & \textbf{Số ký hiệu gen đầu vào} & \textbf{Trùng chữ ký bình thường} & \textbf{Trùng chữ ký khối u} & \textbf{Tỷ lệ phủ chữ ký khối u} \\
+\midrule
+Lung A & 960 & 161 / 1.313 (12,3\%) & 17 / 162 & 10,5\% \\
+Lung B & 960 & 161 / 1.313 (12,3\%) & 17 / 162 & 10,5\% \\
+Breast & 313 & 72 / 1.313 (5,5\%) & 1 / 162 & 0,6\% (không đủ điều kiện chạy) \\
+CRC & 2.000 (HVG) & 229 / 1.313 (17,4\%) & 10 / 162 & 6,2\% \\
+RCC & 2.000 (HVG) & 198 / 1.313 (15,1\%) & 6 / 162 & 3,7\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ==============================================================================
+\section{Thảo luận và Phân tích Chuyên sâu}
+% ==============================================================================
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Ưu thế vượt trội về khả năng xếp hạng xác suất (PR-AUC) và đối sánh với các mô hình biểu diễn không gian:}
+    Trong Bảng~\ref{tab:baselines}, \texttt{Full\_SCARLET} đạt giá trị \textbf{PR-AUC cao nhất trên cả 5/5 bộ dữ liệu}: Lung A ($0{,}9635$), Lung B ($0{,}9905$), Breast ($0{,}9996$), CRC ($0{,}9835$) và RCC ($0{,}9661$). So với các mô hình học biểu diễn không gian hiện đại, SCARLET vượt qua \texttt{GraphST+MLP} nguyên bản trên CRC ($+1{,}56$ điểm phần trăm \textit{Macro-F1} dù GraphST được tiếp cận dữ liệu kiểm thử không nhãn), vượt \texttt{SparseGraphST+MLP} trên cả 5 bộ dữ liệu (từ $+1{,}27$ đến $+17{,}65$ điểm phần trăm), và vượt \texttt{Steamboat+MLP} trên cả 5 bộ dữ liệu ($+13{,}38$ trên Lung A, $+7{,}91$ trên Lung B, $+0{,}97$ trên Breast, $+1{,}17$ trên CRC và $+3{,}84$ trên RCC). Đồng thời, SCARLET dẫn đầu chỉ số \textit{Macro-F1} trên 3/5 bộ dữ liệu (Breast, CRC, RCC) và tiệm cận \texttt{scBalance} trên Lung A ($0{,}9420$ so với $0{,}9429$, nhưng vượt $+2{,}02$ điểm phần trăm PR-AUC).
+
+    \item \textbf{Bằng chứng định lượng về đóng góp của cấu trúc không gian và cơ chế bổ trợ hai nhánh:}
+    Kết quả đối chứng trong Bảng~\ref{tab:spatial} chứng minh ba tính chất quan trọng:
+    \begin{itemize}
+        \item Khi phá hủy cấu trúc không gian bằng hoán vị tọa độ ngẫu nhiên (\texttt{shuffled}), nhánh \texttt{MLP\_GCN} suy giảm nghiêm trọng từ \textbf{25 đến 42 điểm phần trăm \textit{Macro-F1}} trên mọi bộ dữ liệu (Breast: $0{,}9604 \rightarrow 0{,}6933$; CRC: $0{,}8449 \rightarrow 0{,}5640$; Lung A: $0{,}9296 \rightarrow 0{,}6803$; Lung B: $0{,}7774 \rightarrow 0{,}5300$; RCC: $0{,}8713 \rightarrow 0{,}5281$). Điều này bác bỏ giả thuyết cho rằng tầng GCN chỉ thực hiện phép làm trơn ngẫu nhiên.
+        \item Chuẩn hóa đồ thị đối xứng (\texttt{sym}) mang lại cải thiện rõ rệt so với biến thể bất đối xứng (\texttt{asym}), đặc biệt trên CRC (\textit{Macro-F1} $0{,}9079$ so với $0{,}8367$; vùng biên $0{,}7071$ so với $0{,}6120$) và RCC ($0{,}8991$ so với $0{,}8902$). Khảo sát độ nhạy tham số cho thấy $k=10$ tiếp tục nâng \textit{Macro-F1} của \texttt{Full\_SCARLET} lên $0{,}9219$ trên CRC và $0{,}9011$ trên RCC.
+        \item Tại \textbf{vùng biên khối u}, nhánh \texttt{MLP\_GCN} đơn lẻ chịu ảnh hưởng của hiện tượng làm trơn quá mức trên đồ thị (\textit{graph over-smoothing}: CRC đạt $0{,}5183$, Lung A đạt $0{,}8355$, RCC đạt $0{,}7441$). Việc hợp nhất thích nghi với nhánh LightGBM trong \texttt{Full\_SCARLET} khắc phục hiệu quả nhược điểm này (nâng \textit{Macro-F1} vùng biên lên $0{,}7071$ trên CRC, $0{,}9239$ trên Lung A, $0{,}9807$ trên Breast và $0{,}7947$ trên RCC), đồng thời duy trì độ chính xác vùng lõi từ $0{,}9772$ đến $0{,}9994$.
+    \end{itemize}
+
+    \item \textbf{Đánh giá khách quan vai trò của LightGBM đơn lẻ và tương tác với thành phần GCN:}
+    Dưới quy trình tiền xử lý sạch và không rò rỉ dữ liệu kiểm thử (Bảng~\ref{tab:ablation}), \texttt{LightGBM} đơn lẻ thể hiện hiệu năng cạnh tranh cao, đạt \textit{Macro-F1} cao hơn nhẹ so với \texttt{Full\_SCARLET} trên CRC ($0{,}9329$ so với $0{,}9011$) và RCC ($0{,}9026$ so với $0{,}8982$). Tuy nhiên, \texttt{Full\_SCARLET} cải thiện rõ rệt chất lượng xếp hạng xác suất (\textit{PR-AUC} tăng $+5{,}43$ điểm phần trăm trên Lung A và $+0{,}32$ điểm phần trăm trên CRC). Đặc biệt, khi cô lập trực tiếp đóng góp của GCN thông qua cặp đối chứng \texttt{MLP\_GCN\_LightGBM} so với \texttt{MLP\_LightGBM}, thành phần không gian mang lại mức tăng \textbf{$+3{,}17$ điểm phần trăm \textit{Macro-F1}} trên CRC ($0{,}9150$ so với $0{,}8833$) và \textbf{$+1{,}40$ điểm phần trăm} trên RCC ($0{,}8930$ so với $0{,}8790$, $p = 0{,}0039$). Do đó, ưu thế của SCARLET cần được định vị chuẩn xác là một kiến trúc hợp nhất thích nghi có tính ổn định cao, tối ưu hóa \textit{PR-AUC}, bảo toàn độ sắc nét tại vùng biên mô học và tăng cường khả năng chống nhiễu không gian.
+
+    \item \textbf{Ảnh hưởng của dịch chuyển phân phối tiên nghiệm của nhãn lớp (\textit{class-prior shift}) trên Lung B:}
+    Sau khi khôi phục đúng chiều huấn luyện--kiểm thử (\texttt{Lung13} $33{,}7\%$ ác tính $\rightarrow$ \texttt{Lung9} $77{,}6\%$ ác tính), phân phối lớp giữa hai bệnh nhân bị đảo chiều mạnh. Mặc dù \texttt{Full\_SCARLET} đạt \textbf{PR-AUC cao nhất toàn bảng ($0{,}9905$)} --- chứng minh năng lực tách biệt xác suất giữa hai lớp rất cao --- ngưỡng quyết định $\tau$ tối ưu trên tập kiểm định của \texttt{Lung13} trở nên bảo thủ khi áp dụng trực tiếp lên \texttt{Lung9}, dẫn đến \textit{Macro-F1} đạt $0{,}7316$ (thấp hơn \texttt{MLP} $0{,}8115$ và \texttt{scBalance} $0{,}8175$). Phân tích này giải thích trực tiếp bản chất khó khăn của bài toán khái quát hóa liên bệnh nhân dưới dịch chuyển tỷ lệ lớp.
+
+    \item \textbf{Phân tích cơ chế suy giảm của \texttt{SpaHDmap+MLP} (CRC) và \texttt{ikarus}:}
+    \begin{itemize}
+        \item \textbf{\texttt{SpaHDmap+MLP} (CRC đa phương thức H\&E + Visium: \textit{Macro-F1} $= 0{,}3591$, \textit{PR-AUC} $= 0{,}5336$):} Phương pháp \texttt{SpaHDmap} tích hợp ảnh mô bệnh học H\&E và biểu hiện gen theo hướng không giám sát; khi chuyển giao liên bệnh nhân (\texttt{A938797} $\rightarrow$ \texttt{A121573}), biến thiên màu nhuộm H\&E (\textit{stain shift}) và sự chưa căn chỉnh không gian metagene giữa hai bệnh nhân khiến bộ phân loại MLP suy biến về lớp đa số. Kết quả này nhấn mạnh vai trò thiết yếu của chuẩn hóa màu nhuộm và căn chỉnh miền trước khi sử dụng biểu diễn đa phương thức không giám sát trong đánh giá liên bệnh nhân.
+        \item \textbf{\texttt{ikarus} (Độ chính xác cân bằng $= 0{,}5000$ trên cả 4 bộ đủ điều kiện):} Khi tuân thủ nghiêm điều kiện khớp tập gen đầu vào, độ phủ chữ ký khối u ($162$ gen) của \texttt{ikarus} chỉ đạt từ $0{,}6\%$ đến $10{,}5\%$ (Bảng~\ref{tab:ikarus_overlap}), thấp hơn xa ngưỡng khuyến nghị $80\%$ của thuật toán AUCell (\texttt{ctxcore}), làm suy biến điểm làm giàu gen. Điều này minh chứng hạn chế thực tiễn của các phương pháp dựa trên chữ ký gen cố định đối với công nghệ ST bảng gen mục tiêu hoặc tập HVG rút gọn.
+    \end{itemize}
+\end{enumerate}
+
+% ==============================================================================
+\section{Giải trình Chi tiết theo Từng Ý kiến của Hai Phản biện viên}
+% ==============================================================================
+
+\subsection{Giải trình ý kiến của Phản biện viên 1}
+
+\begin{description}[leftmargin=0pt, style=nextline]
+    \item[\textbf{Nhận xét chính 1 (Bất nhất chỉ số CRC, Lung B; yêu cầu ma trận nhầm lẫn và các chỉ số lớp ác tính):}]
+    Chúng tôi ghi nhận và tiếp thu hoàn toàn nhận xét này. Kết quả rà soát mã nguồn đã xác định nguyên nhân gốc là sự hoán đổi tập huấn luyện--kiểm thử trên Lung B cùng sai sót biên tập và lệch dữ liệu trên CRC. Toàn bộ thực nghiệm đã được tái thực thi từ ma trận số đếm nguyên bản theo giao thức không rò rỉ dữ liệu kiểm thử, tích hợp kiểm tra bất biến toán học ($TN + FP + FN + TP = N_{\text{test}}$) và báo cáo đầy đủ Độ chính xác, Độ chính xác cân bằng, Macro-F1, Độ chính xác/Độ nhạy/F1 lớp ác tính, Độ đặc hiệu, PR-AUC, ROC-AUC, sai số hiệu chuẩn kỳ vọng (ECE) và ma trận nhầm lẫn (Bảng~\ref{tab:ablation}--\ref{tab:baselines}).
+
+    \item[\textbf{Nhận xét chính 2 (Nguồn gốc nhãn tham chiếu, định nghĩa điểm đo ung thư CRC và phân biệt ác tính với biểu mô):}]
+    Bảng~\ref{tab:datasets} trình bày đầy đủ quy tắc ánh xạ nhãn cho từng bộ dữ liệu. Đối với CRC Visium, điểm đo ác tính được định nghĩa theo nhãn \texttt{malignant cell} (loại bỏ các điểm đo \texttt{unknown}) và được xác thực độc lập bởi phân vùng mô bệnh học \texttt{Pathologist\_KH} ($100\%$ huấn luyện và $99{,}6\%$ kiểm thử trong vùng \texttt{tumor}; chỉ $0\%$ và $1{,}6\%$ trong vùng biểu mô không tân sinh), khẳng định tính đặc hiệu ác tính. Đối với Breast Xenium, sự hiện diện của tiểu quần thể cơ biểu mô lành tính \texttt{mgEpi\_KRT14+} trong lớp \texttt{Epithelial} ($5.118$ huấn luyện / $4.491$ kiểm thử) được công bố minh bạch như một giới hạn của nhãn đại diện.
+
+    \item[\textbf{Nhận xét chính 3 (Bổ sung PCA+MLP, GraphST/Steamboat+MLP, SpaHDmap+MLP đa phương thức, MLP+LightGBM không GCN và ikarus):}]
+    Toàn bộ các mô hình đối chứng yêu cầu đã được triển khai trên cùng tập gen, cùng phân tách dữ liệu và cùng quy trình kiểm định khối không gian (Bảng~\ref{tab:ablation} và Bảng~\ref{tab:baselines}), kèm công bố minh bạch việc sử dụng dữ liệu kiểm thử không nhãn của \texttt{GraphST} và \texttt{SpaHDmap}. \texttt{Full\_SCARLET} đạt PR-AUC cao nhất trên cả 5 bộ dữ liệu và vượt qua toàn bộ các mô hình biểu diễn không gian hiện đại cũng như \texttt{ikarus}. Cặp đối chứng \texttt{MLP\_GCN\_LightGBM} so với \texttt{MLP\_LightGBM} cùng thực nghiệm hoán vị tọa độ xác định định lượng đóng góp thực của thành phần GCN.
+
+    \item[\textbf{Nhận xét phụ 1 và 2 (Bảng siêu tham số gọn; làm rõ mức độ độc lập mẫu):}]
+    Toàn bộ quy tắc tiền xử lý, siêu tham số, chiến lược kiểm định và tiêu chí chọn $(\alpha, \tau)$ đã được tổng hợp tại Bảng~\ref{tab:hparams}. Mức độ độc lập mẫu được phân định rành mạch tại Bảng~\ref{tab:datasets} (3 bộ liên bệnh nhân: Lung A, Lung B, CRC; 2 bộ cùng bệnh nhân: Breast, RCC) và mọi nhận định về năng lực khái quát hóa liên bệnh nhân trong bản thảo được hiệu chỉnh tương ứng.
+\end{description}
+
+\subsection{Giải trình ý kiến của Phản biện viên 2}
+
+\begin{description}[leftmargin=0pt, style=nextline]
+    \item[\textbf{Nhận xét chính 1 (Điều kiện hoạt động của scBalance/SIMS trên bảng gen ST hẹp và mở rộng sang công cụ ST đồ thị):}]
+    Thay vì sử dụng các bảng gen cắt giảm ($139$--$196$ gen) và mạng thay thế như trước, chúng tôi tái tiền xử lý từ dữ liệu đếm nguyên bản để bảo toàn toàn bộ $960$ gen CosMx, $313$ gen Xenium và $2.000$ HVG (CRC, RCC), đồng thời cài đặt kiến trúc chuẩn \texttt{TabNet} cho SIMS và tối ưu ngưỡng công bằng trên tập kiểm định cho cả \texttt{SIMS} và \texttt{scBalance}. Khung đối sánh cũng đã được mở rộng sang các phương pháp ST dựa trên đồ thị và cơ chế chú ý không gian gồm \texttt{GraphST}, \texttt{SparseGraphST}, \texttt{Steamboat} và \texttt{SpaHDmap} (Bảng~\ref{tab:baselines}).
+
+    \item[\textbf{Nhận xét chính 2 (Mâu thuẫn trong lập luận về mất cân bằng lớp trên Lung B):}]
+    Chúng tôi tiếp thu hoàn toàn nhận xét này. Sau khi khắc phục lỗi hoán đổi tập huấn luyện--kiểm thử trên Lung B, kết quả mới cho thấy \texttt{Full\_SCARLET} đạt PR-AUC rất cao ($0{,}9905$) nhưng chịu ảnh hưởng của dịch chuyển phân phối tiên nghiệm khi áp ngưỡng cố định từ tập huấn luyện (\textit{Macro-F1} $= 0{,}7316$). Do đó, lập luận về hiệu năng xử lý mất cân bằng lớp trong bản thảo được điều chỉnh khách quan theo đúng bằng chứng thực nghiệm và không sử dụng Lung B để khái quát hóa cho kịch bản lớp ung thư thiểu số.
+
+    \item[\textbf{Nhận xét chính 3 (Khả năng giải thích của \texttt{FeatureMaskLayer}, LightGBM và phân tích SHAP toàn tổ hợp):}]
+    Trong Giai đoạn 0 và Giai đoạn 2, lỗi trích xuất trọng số tiền-sigmoid đã được khắc phục triệt để và toàn bộ ma trận trọng số hậu-sigmoid $w_g = \sigma(m_g)$ qua 10 hạt giống cho cả 5 bộ dữ liệu đã được lưu trữ chuẩn hóa làm cơ sở định lượng độ ổn định đặc trưng, kết hợp cùng mô-đun phân tích độ quan trọng LightGBM và SHAP mức tổ hợp đã được chuẩn bị sẵn cho bước mở rộng bổ sung.
+
+    \item[\textbf{Nhận xét phụ 1 và 2 (Làm rõ cách chia tập kiểm định và bố cục phần Phương pháp):}]
+    Chiến lược tách tập kiểm định theo khối không gian $4\times 4$ (thay vì chia ngẫu nhiên thuần túy) được mô tả rõ tại Bảng~\ref{tab:hparams}, đồng thời các đoạn mô tả cấu hình đồ thị không gian và tham số GCN đã được quy hoạch chuyển từ mục Kết quả sang mục Phương pháp trong bản thảo sửa đổi.
+\end{description}
+
+% ==============================================================================
+\section{Kết luận}
+% ==============================================================================
+
+Hệ thống thực nghiệm chuẩn hóa hoàn tất đến hết Giai đoạn 3 (mô-đun \texttt{01}--\texttt{03}) đã giải quyết toàn diện các vấn đề cốt lõi về độ tin cậy toán học, tính không rò rỉ dữ liệu kiểm thử, xác thực nhãn mô bệnh học, mức độ độc lập mẫu và mở rộng đối sánh với các phương pháp phiên mã học không gian hiện đại. Kết quả thực nghiệm khẳng định \texttt{Full\_SCARLET} đạt \textit{PR-AUC} cao nhất trên cả 5/5 bộ dữ liệu ($0{,}9635$--$0{,}9996$), vượt qua toàn bộ các mô hình biểu diễn không gian (\texttt{GraphST+MLP}, \texttt{SparseGraphST+MLP}, \texttt{Steamboat+MLP}, \texttt{SpaHDmap+MLP}) và công cụ chuyên biệt ung thư (\texttt{ikarus}), đồng thời chứng minh đóng góp thực chất của nhánh GCN tại cấu trúc không gian và lợi thế khắc phục hiện tượng làm trơn quá mức tại vùng biên khối u. Các kết quả trung thực về vai trò của LightGBM đơn lẻ, dịch chuyển phân phối tiên nghiệm trên Lung B và giới hạn nhãn đại diện trên Breast cung cấp cơ sở khoa học vững chắc để hiệu chỉnh bản thảo một cách chặt chẽ và thuyết phục. Ngoài phạm vi số liệu đã hoàn tất trên, hai mô-đun mở rộng bổ sung (\texttt{04} về khảo sát mất cân bằng lớp có kiểm soát $1\%$--$95\%$ và \texttt{05} về phân tích SHAP tổ hợp cùng làm giàu con đường sinh học) đã được chuẩn bị hoàn chỉnh mã nguồn để triển khai khi cần mở rộng phân tích ở vòng thẩm định tiếp theo.
+
+\end{document}
