@@ -1,131 +1,158 @@
-# SCARLET (Spatial Transcriptomics Cancer Prediction)
+# SCARLET: Single Cell Attentive Rare-celL Ensemble Tagger
 
-SCARLET is a powerful ensemble framework that combines Deep Graph Convolutional Networks (GCN) with Gradient Boosting (LightGBM) to accurately predict cancer cell types from Spatial Transcriptomics data.
+**SCARLET** is an ensemble framework for malignant-cell annotation in Spatial Transcriptomics (ST) that combines:
+1. A **post-sigmoid `FeatureMaskLayer`** ($w_g = \sigma(m_g) \in (0, 1)$ with $L_1$ sparsity regularization) for gene-level importance learning,
+2. A **deep spatial MLP–GCN branch** over a symmetric normalized spatial $k$-NN graph ($D^{-1/2} A_{\text{sym}} D^{-1/2}$) trained with class-balanced **Focal Loss**, and
+3. A **LightGBM** gradient-boosted decision tree branch, fused via validation-tuned probability weighting $p_i = \alpha p_i^{\text{deep}} + (1 - \alpha) p_i^{\text{lgbm}}$ and validation-tuned decision threshold $\tau$.
+
+All preprocessing, feature selection, early stopping, fusion weighting ($\alpha$), and decision thresholding ($\tau$) are performed strictly **without test-set leakage** using **$4\times 4$ spatial-block validation** on the training section.
+
+---
 
 ## Project Structure
 
 ```text
 SCARLET/
-├── configs/                  # Configuration files
-├── data/                     # Raw and processed datasets (.h5ad)
-├── docs/                     # Documentation and methodology notes
-├── experiments/              # Advanced experiments and benchmarks
-│   ├── ablation/             # Ablation studies (GCN vs Non-GCN)
-│   ├── baseline/             # Benchmark against SIMS and scBalance
-│   └── rare_cell/            # Scripts for downsampling cancer cells
-├── notebooks/                # Jupyter Notebooks for exploration
-├── results/                  # Outputs (CSVs, figures, metrics)
-├── scripts/                  # Executable scripts for running SCARLET
-│   ├── preprocess_data.py    # Data preparation workflow
-│   ├── train_scarlet.py      # Main end-to-end training pipeline
-│   └── test_scarlet.py       # Independent inference script
-└── src/                      # Core modularized source code
-    ├── evaluation/           # Evaluation metrics and thresholds
-    ├── inference/            # Prediction and ensemble logic
-    ├── model/                # Architecture definitions (GCN, Encoder, etc.)
-    ├── training/             # Training loops and loss functions
-    └── utils/                # Seed setting, data extraction, graph building
-```
-
-## Environment Setup
-
-To ensure reproducibility, we provide an `environment.yml` file to create a consistent Conda environment.
-
-```bash
-# Create the environment
-conda env create -f environment.yml
-
-# Activate the environment
-conda activate scarlet_env
-```
-
-## Running SCARLET
-
-### 1. Training the Main Model
-Use the `scripts/train_scarlet.py` file to train and evaluate the model from the command line:
-
-```bash
-python scripts/train_scarlet.py \
-    --train_path "data/processed_train.h5ad" \
-    --test_path "data/processed_test.h5ad" \
-    --cancer_cell_types "tumor" "malignant cell" "Epithelial" "EMT" \
-    --seed 42 \
-    --epochs 100
-```
-This script handles graph construction, simultaneous training of GCN and LightGBM branches, dynamic thresholding, and evaluation.
-
-### 2. Running Baselines
-To compare SCARLET against SIMS and scBalance models:
-
-```bash
-python experiments/baseline/run_baselines.py \
-    --train_path "data/processed_train.h5ad" \
-    --test_path "data/processed_test.h5ad" \
-    --out_dir "results/baselines" \
-    --runs 5
-```
-
-### 3. Running Ablation Study
-To evaluate the contribution of individual components (GCN vs Non-GCN vs LightGBM):
-
-```bash
-python experiments/ablation/run_ablation.py \
-    --train_path "data/processed_train.h5ad" \
-    --test_path "data/processed_test.h5ad" \
-    --out_dir "results/ablation"
-```
-
-### 4. Rare Cell / Imbalanced Data Experiment
-To artificially reduce the percentage of cancer cells in a sample (e.g. down to 5%) and visualize the distribution:
-
-```bash
-python experiments/rare_cell/reduce_rare_cells.py \
-    --file_name "lung9_rep2.h5ad" \
-    --base_path "data/" \
-    --reduction_target 0.05 \
-    --grid_bins 30 \
-    --iterations 10
+├── data/
+│   └── README.md                        # Dataset origins, sample independence, label & QC audit
+├── docs/
+│   ├── methodology.md                   # Complete architecture, math, validation & explainability spec
+│   ├── label_and_split_audit.md         # Verified cross-patient vs within-patient & label audit
+│   ├── SCARLET_Revision_Report_VN.tex   # Vietnamese scientific revision report (LaTeX source)
+│   └── SCARLET_Revision_Report_VN.pdf   # Compiled Vietnamese scientific revision report (PDF)
+├── experiments/
+│   ├── ablation/run_ablation.py         # 7-config leakage-free ablation runner
+│   ├── baseline/                        # Baseline comparison utilities
+│   └── rare_cell/                       # Controlled imbalance & rare-cell utilities
+├── notebooks/                           # Self-contained, reproducible 5-phase Colab GPU pipeline
+│   ├── 01_audit_and_preprocess_raw_datasets.ipynb
+│   ├── 02_scarlet_ablation_and_spatial_controls.ipynb
+│   ├── 03_baselines_st_multimodal_and_cancer.ipynb
+│   ├── 04_controlled_imbalance_and_loss_ablation.ipynb
+│   └── 05_explainability_shap_and_pathways.ipynb
+├── scripts/
+│   ├── preprocess_data.py               # Zero-leakage preprocessing helper
+│   ├── train_scarlet.py                 # End-to-end CLI training & evaluation script
+│   └── test_scarlet.py                  # Standalone inference script
+├── src/
+│   ├── evaluation/metrics.py            # Validation-only (alpha, tau) tuning & full metric suite
+│   ├── inference/predict.py             # Configurable probability fusion (alpha)
+│   ├── model/
+│   │   ├── feature_mask.py              # Post-sigmoid FeatureMaskLayer + L1 penalty
+│   │   ├── encoder.py                   # MLP encoder with proper nn.Dropout
+│   │   ├── gcn.py                       # Sparse GCN layer
+│   │   └── scarlet.py                   # Unified SCARLETNet(use_mask, use_gcn)
+│   ├── training/
+│   │   ├── losses.py                    # Exact unweighted-pt FocalLoss + Weighted CE / CE
+│   │   └── train.py                     # Dedicated mask_lr, early stopping & LightGBM trainer
+│   └── utils/
+│       ├── preprocessing.py             # Symmetric normalized k-NN graph & zero-leakage scalers
+│       └── splits.py                    # 4x4 spatial-block & stratified validation splitters
+├── environment.yml                      # Conda environment specification
+└── requirements.txt                     # Pip requirements specification
 ```
 
 ---
 
-## Reusing the Model Core in Python (API Guide)
+## Environment Setup
 
-For researchers who wish to integrate SCARLET into their own custom data pipelines, notebooks, or scripts, the architecture is fully modularized.
+### Option A: `pip` (Recommended for Python 3.10–3.13 / Google Colab)
+```bash
+pip install -r requirements.txt
+```
 
-### Model Initialization
+### Option B: Conda
+```bash
+conda env create -f environment.yml
+conda activate scarlet_env
+```
+
+*(Optional baseline packages used in Notebook 03 — `pytorch-tabnet`, `GraphST`, `POT`, `steamboat-bio`, `SpaHDmap`, `ikarus` — are installed automatically inside [03_baselines_st_multimodal_and_cancer.ipynb](notebooks/03_baselines_st_multimodal_and_cancer.ipynb).)*
+
+---
+
+## Reproducible 5-Phase Experimental Pipeline
+
+All benchmark, ablation, spatial control, imbalance, and explainability experiments can be reproduced end-to-end via the five self-contained notebooks in `notebooks/` (tested on Google Colab Tesla T4 GPU with auto-resume checkpointing):
+
+| Phase | Notebook | Description |
+| :---: | :--- | :--- |
+| **1** | [`01_audit_and_preprocess_raw_datasets.ipynb`](notebooks/01_audit_and_preprocess_raw_datasets.ipynb) | Audits raw `.h5ad` files, donor independence, CRC pathologist H&E concordance, and generates zero-leakage preprocessed train/test pairs from raw integer counts. |
+| **2** | [`02_scarlet_ablation_and_spatial_controls.ipynb`](notebooks/02_scarlet_ablation_and_spatial_controls.ipynb) | 7-configuration ablation (10 paired seeds × 5 datasets = 350 runs), 8 spatial controls (`k ∈ {3,5,10,15}`, asymmetric graph, shuffled coordinates, tumor boundary vs core = 200 runs), paired Wilcoxon tests, and 10-seed post-sigmoid `FeatureMaskLayer` weights. |
+| **3** | [`03_baselines_st_multimodal_and_cancer.ipynb`](notebooks/03_baselines_st_multimodal_and_cancer.ipynb) | Matched-protocol comparison against 8 baselines: `PCA+MLP`, `SIMS (TabNet)`, `scBalance`, `GraphST+MLP` (CRC), `SparseGraphST+MLP`, `Steamboat+MLP`, `SpaHDmap+MLP` (multimodal H&E+Visium on CRC), and `ikarus`. |
+| **4** | [`04_controlled_imbalance_and_loss_ablation.ipynb`](notebooks/04_controlled_imbalance_and_loss_ablation.ipynb) | Controlled test-prevalence sweep (1%–95%), train-prevalence sweep (5%–20% & original), and loss ablation (`Focal` vs `Weighted CE` vs `CE`). |
+| **5** | [`05_explainability_shap_and_pathways.ipynb`](notebooks/05_explainability_shap_and_pathways.ipynb) | 10-seed `FeatureMask` rank stability (Spearman & Top-20/50 Jaccard), LightGBM Gain/Split + `TreeSHAP`, Full SCARLET Ensemble Attribution, Branch Spatial Rescue Matrix, and `Enrichr` pathway enrichment (`GO BP`, `Reactome`, `MSigDB Hallmarks`). |
+
+---
+
+## Running SCARLET from the Command Line
+
+### 1. End-to-End Training & Evaluation (Zero-Leakage Protocol)
+```bash
+python scripts/train_scarlet.py \
+    --train_path "data/Lung_A_train.h5ad" \
+    --test_path "data/Lung_A_test.h5ad" \
+    --cancer_cell_types "tumor" "malignant cell" \
+    --seed 42 \
+    --epochs 100
+```
+
+### 2. Running the 7-Configuration Ablation Study
+```bash
+python experiments/ablation/run_ablation.py \
+    --train_path "data/CRC_train.h5ad" \
+    --test_path "data/CRC_test.h5ad" \
+    --out_dir "results/ablation"
+```
+
+---
+
+## Python API Guide (Zero-Leakage Usage)
+
 ```python
 import numpy as np
-from src.model.scarlet import SCARLET_GCN
-
-# Initialize SCARLET GCN
-model = SCARLET_GCN(n_genes=X_train.shape[1], n_classes=2)
-```
-
-### Building the Spatial Graph
-```python
+from src.model.scarlet import SCARLETNet
 from src.utils.preprocessing import build_graph
-# adata must have spatial coordinates in adata.obsm['spatial']
-A_train = build_graph(adata_train, k=5)
-```
-
-### Training the Ensemble
-```python
+from src.utils.splits import make_spatial_block_split
 from src.training.train import train_scarlet, train_lgb
+from src.inference.predict import predict_deep_prob, ensemble_prob
+from src.evaluation.metrics import tune_fusion_and_threshold, compute_full_metrics
 
-gcn_model = train_scarlet(model, X_train, y_train, A_train, epochs=100)
-lgb_model = train_lgb(X_train_df, y_train)
+# 1. Split training section via 4x4 spatial-block validation (no test leakage)
+tr_idx, val_idx = make_spatial_block_split(coords_train, y_train, seed=42)
+
+# 2. Build symmetric normalized spatial k-NN graphs
+A_tr = build_graph(coords_train[tr_idx], k=5, symmetric=True)
+A_val = build_graph(coords_train[val_idx], k=5, symmetric=True)
+A_test = build_graph(coords_test, k=5, symmetric=True)
+
+# 3. Train deep spatial branch & LightGBM on train_sub and tune (alpha, threshold) on val
+deep_val_model = SCARLETNet(n_genes=X_train.shape[1], use_mask=True, use_gcn=True)
+deep_val_model = train_scarlet(deep_val_model, X_train[tr_idx], y_train[tr_idx], A_tr, epochs=100, seed=42)
+lgb_val_model = train_lgb(X_train_df.iloc[tr_idx], y_train[tr_idx], seed=42)
+
+p_deep_val = predict_deep_prob(deep_val_model, X_train[val_idx], A_val)
+p_lgb_val = lgb_val_model.predict_proba(X_train_df.iloc[val_idx])
+best_alpha, best_thr, val_macro_f1 = tune_fusion_and_threshold(p_deep_val, p_lgb_val, y_train[val_idx])
+
+# 4. Refit on full training section and evaluate strictly on held-out test section
+A_full = build_graph(coords_train, k=5, symmetric=True)
+deep_full = train_scarlet(SCARLETNet(X_train.shape[1]), X_train, y_train, A_full, epochs=100, seed=42)
+lgb_full = train_lgb(X_train_df, y_train, seed=42)
+
+p_test = ensemble_prob(deep_full, lgb_full, X_test, X_test_df, A_test, alpha=best_alpha)
+metrics = compute_full_metrics(y_test, p_test, threshold=best_thr)
+print(metrics)
 ```
 
-### Inference & Evaluation
-```python
-from src.inference.predict import ensemble_prob
-from src.evaluation.metrics import tune_threshold_balanced
+---
 
-prob = ensemble_prob(gcn_model, lgb_model, X_test_np, X_test_df, A_test)
-best_threshold = tune_threshold_balanced(prob, y_test, min_recall_cancer=0.90)
-predictions = (prob[:, 1] > best_threshold).astype(int)
-```
+## Documentation
+
+- **Methodology & Hyperparameters:** [`docs/methodology.md`](docs/methodology.md)
+- **Dataset & Label Independence Audit:** [`data/README.md`](data/README.md) and [`docs/label_and_split_audit.md`](docs/label_and_split_audit.md)
+- **Full Revision Report (Vietnamese):** [`docs/SCARLET_Revision_Report_VN.pdf`](docs/SCARLET_Revision_Report_VN.pdf)
 
 ## License
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+
+This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.

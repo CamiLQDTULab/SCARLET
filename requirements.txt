@@ -1,0 +1,21 @@
+# Core scientific & ML stack
+numpy>=1.26.0
+pandas>=2.1.0
+scipy>=1.11.0
+scikit-learn>=1.3.0
+lightgbm>=4.1.0
+torch>=2.1.0
+
+# Spatial transcriptomics & HDF5 I/O
+anndata>=0.10.0
+scanpy>=1.10.0
+h5py>=3.10.0
+
+# Explainability, pathway enrichment & plotting
+shap>=0.44.0
+gseapy>=1.1.0
+matplotlib>=3.8.0
+seaborn>=0.13.0
+psutil>=5.9.0
+joblib>=1.3.0
+requests>=2.31.0
